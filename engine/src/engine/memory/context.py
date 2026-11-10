@@ -150,6 +150,11 @@ def find_matches(memory: Memory, texts: Sequence[str]) -> Matches:
     return Matches(by_count(chars), by_count(terms), by_count(phrases))
 
 
+def _term_line(t: Term) -> str:
+    line = f"- {t.term_en} ← {t.term_ar}"
+    return line + f" (وأيضًا: {'، '.join(t.aliases)})" if t.aliases else line
+
+
 _ADAPT_GENDER = re.compile(r"adapt\s+gender", re.IGNORECASE)
 _FEMALE_FORM = re.compile(r"female\s*:\s*([^;]+)", re.IGNORECASE)
 
@@ -188,7 +193,7 @@ def render(matches: Matches, style_rules: Sequence[str], summary: str) -> str:
     if matches.terms:
         sections.append(
             "المصطلحات والأماكن (استعمل هذه الترجمات حرفيًا):\n"
-            + "\n".join(f"- {h.term.term_en} ← {h.term.term_ar}" for h in matches.terms)
+            + "\n".join(_term_line(h.term) for h in matches.terms)
         )
     if matches.phrases:
         sections.append(

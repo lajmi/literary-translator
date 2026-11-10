@@ -57,19 +57,24 @@ def contains_form(translation: str, form: str) -> bool:
     return bool(arabic_pattern(form).search(normalize_ar(translation)))
 
 
-def required_forms(memory: Memory, source: str) -> list[tuple[str, str]]:
-    """(English, approved Arabic) pairs that occur in ``source``: every character
-    name/alias form found, and every glossary term found."""
+def required_forms(memory: Memory, source: str) -> list[tuple[str, tuple[str, ...]]]:
+    """(English, accepted Arabic forms) for what occurs in ``source``: each character
+    name/alias form found (its own Arabic form), and each glossary term found (its
+    Arabic form or any of its aliases, e.g. a broken plural). The first form is the
+    approved one."""
     matches = find_matches(memory, [source])
-    pairs = [form for hit in matches.characters for form in hit.forms]
-    pairs += [(hit.term.term_en, hit.term.term_ar) for hit in matches.terms]
+    pairs = [(en, (ar,)) for hit in matches.characters for en, ar in hit.forms]
+    pairs += [(hit.term.term_en, hit.term.arabic_forms()) for hit in matches.terms]
     return pairs
 
 
 def missing_forms(memory: Memory, source: str, translation: str) -> list[tuple[str, str]]:
-    """Required pairs whose Arabic form is absent from ``translation``."""
+    """(English, approved Arabic) for required entries none of whose accepted
+    Arabic forms appears in ``translation``."""
     return [
-        (en, ar) for en, ar in required_forms(memory, source) if not contains_form(translation, ar)
+        (en, forms[0])
+        for en, forms in required_forms(memory, source)
+        if not any(contains_form(translation, f) for f in forms)
     ]
 
 

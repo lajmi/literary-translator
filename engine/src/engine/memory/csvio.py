@@ -26,7 +26,7 @@ from engine.memory.store import Alias, InvalidEntryError
 
 COLUMNS: dict[str, tuple[str, ...]] = {
     "characters": ("name_en", "name_ar", "gender", "aliases", "description", "status", "notes"),
-    "glossary": ("term_en", "term_ar", "category", "case_sensitive", "status", "notes"),
+    "glossary": ("term_en", "term_ar", "aliases", "category", "case_sensitive", "status", "notes"),
     "phrasebook": ("term_en", "variants", "term_ar", "notes"),
     "style": ("position", "rule_ar"),
 }
@@ -63,6 +63,8 @@ class ImportResult:
 
 
 def _cell(kind: str, column: str, value: Any) -> str:
+    if column == "aliases" and kind == "glossary":
+        return SEP.join(value)
     if column == "aliases":
         return SEP.join(f"{a.en}={a.ar}" for a in value)
     if column == "variants":
@@ -72,8 +74,10 @@ def _cell(kind: str, column: str, value: Any) -> str:
     return "" if value is None else str(value)
 
 
-def _parse_cell(column: str, raw: str) -> Any:
+def _parse_cell(column: str, raw: str, kind: str = "characters") -> Any:
     raw = raw.strip()
+    if column == "aliases" and kind == "glossary":
+        return tuple(filter(None, (p.strip() for p in raw.split("|"))))
     if column == "aliases":
         aliases = []
         for item in filter(None, (p.strip() for p in raw.split("|"))):
@@ -135,7 +139,7 @@ def read_rows(kind: str, path: Path) -> list[tuple[int, dict[str, Any]]]:
             if not any(v.strip() for v in values.values()):
                 continue
             try:
-                parsed = {c: _parse_cell(c, values[c]) for c in COLUMNS[kind] if c in values}
+                parsed = {c: _parse_cell(c, values[c], kind) for c in COLUMNS[kind] if c in values}
                 # empty optional cells fall back to defaults
                 parsed = {
                     FIELD_OF.get(kind, {}).get(k, k): v

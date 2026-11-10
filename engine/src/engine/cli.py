@@ -140,12 +140,10 @@ async def _translate(args: argparse.Namespace, settings: Settings) -> int:
                 print(f"[#{ev.position} copied as-is: {ev.text!r}]", file=sys.stderr)
             elif ev.event == "failed":
                 print(f"\n[#{ev.position} FAILED: {ev.error}]", file=sys.stderr, flush=True)
-            elif ev.event == "segment" and ev.warnings:
-                print(
-                    f"\n[#{ev.position} glossary warning: {', '.join(ev.warnings)}]",
-                    file=sys.stderr,
-                    flush=True,
-                )
+            elif ev.event == "segment" and (ev.warnings or ev.gender):
+                notes = [f"glossary warning: {', '.join(ev.warnings)}"] if ev.warnings else []
+                notes += [f"gender warning: {', '.join(ev.gender)}"] if ev.gender else []
+                print(f"\n[#{ev.position} {'; '.join(notes)}]", file=sys.stderr, flush=True)
             elif ev.event == "group":
                 note = " (paragraph-by-paragraph fallback)" if ev.fallback else ""
                 print(
@@ -158,7 +156,8 @@ async def _translate(args: argparse.Namespace, settings: Settings) -> int:
                 wall = time.perf_counter() - started
                 print(
                     f"Done: {ev.done}/{ev.total} segments, {ev.failed} failed, "
-                    f"{ev.glossary_warnings} with glossary warnings ({ev.retries} retries), "
+                    f"{ev.glossary_warnings} with glossary warnings, "
+                    f"{ev.gender_warnings} with gender warnings ({ev.retries} retries), "
                     f"{ev.requests} requests, {ev.eval_tokens} tokens generated in "
                     f"{ev.seconds:.1f}s ({ev.tokens_per_second:.1f} tok/s); wall time {wall:.1f}s",
                     file=sys.stderr,
@@ -316,7 +315,7 @@ MEMORY_FLAGS: dict[str, dict[str, str]] = {
         "description": "description", "notes": "notes", "status": "status",
     },
     "glossary": {
-        "en": "term_en", "ar": "term_ar", "category": "category",
+        "en": "term_en", "ar": "term_ar", "category": "category", "alias": "aliases",
         "case_sensitive": "case_sensitive", "notes": "notes", "status": "status",
     },
     "phrasebook": {"en": "phrase_en", "ar": "phrase_ar", "variant": "variants", "notes": "notes"},
@@ -338,6 +337,9 @@ def _add_memory_field_args(p: argparse.ArgumentParser, kind: str) -> None:
         p.add_argument("--description", help="one line")
     if kind == "glossary":
         p.add_argument("--category", choices=store.CATEGORIES)
+        p.add_argument(
+            "--alias", action="append", metavar="AR", help="other accepted Arabic form, repeatable"
+        )
         p.add_argument("--case-sensitive", action=argparse.BooleanOptionalAction, default=None)
     if kind in ("characters", "glossary"):
         p.add_argument("--status", choices=store.STATUSES)
@@ -352,7 +354,7 @@ def _memory_fields(kind: str, args: argparse.Namespace) -> dict:
         if value is None:
             continue
         if name == "aliases":
-            value = csvio._parse_cell("aliases", "|".join(value))
+            value = csvio._parse_cell("aliases", "|".join(value), kind)
         elif name == "variants":
             value = tuple(value)
         fields[name] = value
@@ -380,7 +382,8 @@ def _format_entry(e: store.Entry) -> str:
         return f"{e.id}\t{e.status}\t{e.name_en} → {e.name_ar}\t{e.gender}{extra}"
     if isinstance(e, store.Term):
         cs = "\tcase-sensitive" if e.case_sensitive else ""
-        return f"{e.id}\t{e.status}\t{e.category}\t{e.term_en} → {e.term_ar}{cs}"
+        also = f"\talso: {', '.join(e.aliases)}" if e.aliases else ""
+        return f"{e.id}\t{e.status}\t{e.category}\t{e.term_en} → {e.term_ar}{also}{cs}"
     if isinstance(e, store.Phrase):
         variants = f"\t({', '.join(e.variants)})" if e.variants else ""
         return f"{e.id}\t{scope}\t{e.phrase_en} → {e.phrase_ar}{variants}"
@@ -672,6 +675,9 @@ def cmd_show(args: argparse.Namespace, settings: Settings) -> int:
     flagged = [s for s in segs if s.glossary_warning]
     if flagged:
         print(f"{len(flagged)} segment(s) with glossary warnings")
+    gendered = [s for s in segs if s.gender_warning]
+    if gendered:
+        print(f"{len(gendered)} segment(s) with gender warnings")
     print("=" * (col * 2 + 3))
     for s in segs:
         ar = s.final_text or s.machine_text or (f"[failed: {s.error}]" if s.error else "—")
@@ -683,6 +689,8 @@ def cmd_show(args: argparse.Namespace, settings: Settings) -> int:
             print(f"{en}{' ' * (col - _display_width(en))} │ {a}")
         if s.glossary_warning:
             print(f"⚠ missing: {', '.join(s.glossary_warning)}")
+        if s.gender_warning:
+            print(f"⚠ gender: {', '.join(s.gender_warning)}")
         print("-" * (col * 2 + 3))
     return 0
 

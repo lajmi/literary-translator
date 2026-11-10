@@ -52,6 +52,7 @@ class SegmentOut(BaseModel):
     status: str
     error: str | None = None
     glossary_warning: list[str] | None = None  # approved names/terms missing in machine_text
+    gender_warning: list[str] | None = None  # characters with a wrong-gender form
 
 
 class ChapterOut(BaseModel):

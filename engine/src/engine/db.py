@@ -177,6 +177,13 @@ MIGRATIONS: list[str] = [
       OR NEW.status NOT IN ('approved', 'suggested', 'rejected')
     BEGIN SELECT RAISE(ABORT, 'invalid glossary category or status'); END;
     """,
+    # 4 — glossary aliases (extra accepted Arabic forms, e.g. broken plurals) and
+    # per-segment gender warnings.
+    """
+    ALTER TABLE glossary ADD COLUMN aliases TEXT NOT NULL DEFAULT '[]';
+    -- JSON list of English character names with a wrong-gender form; NULL = none
+    ALTER TABLE segments ADD COLUMN gender_warning TEXT;
+    """,
 ]
 
 
@@ -207,6 +214,7 @@ class Segment:
     status: Status
     error: str | None = None
     glossary_warning: list[str] | None = None  # approved names/terms missing in output
+    gender_warning: list[str] | None = None  # characters with a wrong-gender form
 
 
 @dataclass(frozen=True)
@@ -337,14 +345,15 @@ def list_chapters(conn: sqlite3.Connection, project_id: int) -> list[Chapter]:
 
 _SEGMENT_COLS = (
     "id, chapter_id, position, kind, source_text, machine_text, final_text, status, error, "
-    "glossary_warning"
+    "glossary_warning, gender_warning"
 )
 
 
 def _segment(row: sqlite3.Row) -> Segment:
     data = dict(row)
-    warning = data.pop("glossary_warning")
-    return Segment(**data, glossary_warning=json.loads(warning) if warning else None)
+    for key in ("glossary_warning", "gender_warning"):  # JSON lists stored as text
+        data[key] = json.loads(data[key]) if data[key] else None
+    return Segment(**data)
 
 
 def list_segments(
@@ -375,19 +384,24 @@ def save_machine_text(
     segment_id: int,
     text: str,
     glossary_warning: Sequence[str] | None = None,
+    gender_warning: Sequence[str] | None = None,
 ) -> None:
     """Store a machine draft (committed immediately), clear any error and set
     or clear the glossary warning. Segments already edited/approved by a human
     keep their status, so re-translation never silently overrides human work."""
-    warning = json.dumps(list(glossary_warning), ensure_ascii=False) if glossary_warning else None
+
+    def as_json(items: Sequence[str] | None) -> str | None:
+        return json.dumps(list(items), ensure_ascii=False) if items else None
+
     with conn:
         conn.execute(
             "UPDATE segments SET machine_text = ?, error = NULL, glossary_warning = ?, "
+            "gender_warning = ?, "
             "updated_at = datetime('now'), "
             "status = CASE WHEN status IN ('pending', 'failed') THEN 'machine_draft' "
             "ELSE status END "
             "WHERE id = ?",
-            (text, warning, segment_id),
+            (text, as_json(glossary_warning), as_json(gender_warning), segment_id),
         )
 
 

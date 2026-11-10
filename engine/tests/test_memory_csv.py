@@ -145,3 +145,25 @@ def test_phrasebook_seed_format_and_legacy_headers(conn, tmp_path):
     legacy = tmp_path / "legacy.csv"
     legacy.write_text("phrase_en,phrase_ar,variants\nsighed,تنهّد,sigh | sighs\n", encoding="utf-8")
     assert import_csv(conn, "phrasebook", a, legacy).added == 1
+
+
+def test_glossary_aliases_round_trip_and_cli(conn, tmp_path, capsys):
+    from engine import cli
+
+    a = db.create_project(conn, "A").id
+    store.add(conn, Term(a, "Nightmare", "كابوس", aliases=("كوابيس", " كوابيس", "كابوس")))
+    t = store.find_by_key(conn, "glossary", a, "Nightmare")
+    assert t.aliases == ("كوابيس",)  # stripped, de-duplicated, primary form removed
+    path = tmp_path / "g.csv"
+    export_csv(conn, "glossary", a, path)
+    text = path.read_text(encoding="utf-8-sig")
+    assert text.splitlines()[0].startswith("term_en,term_ar,aliases,")
+    assert "Nightmare,كابوس,كوابيس," in text
+    b = db.create_project(conn, "B").id
+    import_csv(conn, "glossary", b, path)
+    assert store.find_by_key(conn, "glossary", b, "nightmare").aliases == ("كوابيس",)
+
+    dbp = conn.execute("PRAGMA database_list").fetchone()[2]
+    assert cli.main(["--db", dbp, "glossary", "add", "-p", str(a), "--en", "Awakened",
+                     "--ar", "المستيقظ", "--alias", "المستيقظون"]) == 0  # fmt: skip
+    assert "also: المستيقظون" in capsys.readouterr().out

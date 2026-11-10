@@ -221,7 +221,7 @@ def test_compare_uses_memory_and_reports_warnings(chapter, tmp_path, monkeypatch
     assert cli.main(["--db", dbp, "compare", str(chapter_id), "--out", str(out)]) == 0
     report = out.read_text(encoding="utf-8")
     assert "- Novel memory: 1 characters, 1 terms" in report
-    assert "| A | `gemma3:12b` | 12 | 3 | 0 | 0 | 1 | 2 |" in report
+    assert "| A | `gemma3:12b` | 12 | 3 | 0 | 0 | 1 | 0 | 0 | 2 |" in report
     assert "⚠ missing: Nightmare Spell" in report
     assert [tuple(r) for r in conn.execute("SELECT * FROM segments")] == [tuple(r) for r in before]
 
@@ -252,3 +252,14 @@ def test_construct_state_is_not_a_false_miss():
     mem = Memory(terms=(Term(1, "Spell", "التعويذة"), Term(1, "Nightmare Spell", "تعويذة الكابوس")))
     assert missing_forms(mem, "He knew the Nightmare Spell.", "عرف تعويذة الكابوس.") == []
     assert missing_forms(mem, "The Spell chose him.", "اختارته اللعنة.") == [("Spell", "التعويذة")]
+
+
+def test_glossary_aliases_are_accepted_forms():
+    nightmare = Term(1, "Nightmare", "كابوس", aliases=("كوابيس",))
+    awakened = Term(1, "Awakened", "المستيقظ", aliases=("المستيقظون",))
+    mem = Memory(terms=(nightmare, awakened))
+    src = "Nightmares are trials. The Awakened came."
+    assert missing_forms(mem, src, "الكوابيس اختبارات. جاء المستيقظون.") == []
+    assert missing_forms(mem, src, "الأحلام السيئة اختبارات. جاء المستيقظون.") == [
+        ("Nightmare", "كابوس")  # warning names the approved form
+    ]

@@ -35,6 +35,7 @@ app/  (Tauri 2 + React + TS)  ──HTTP 127.0.0.1:8765──▶  engine/ (Pytho
 | `memory/store.py` | per-novel memory storage: characters, glossary, phrasebook, style rules, chapter summaries (see "Novel memory") |
 | `memory/matching.py`, `memory/context.py` | find entries in a batch's English source; build the compact Arabic context block under a token budget |
 | `memory/consistency.py` | check approved Arabic forms in the output (Arabic prefixes/suffixes tolerated) |
+| `memory/gender.py` | heuristic gender-agreement check in narration (word before a character's name) |
 | `memory/extract.py`, `memory/summary.py`, `memory/postchapter.py` | suggestions of new names/terms, chapter summaries, run after a chapter completes |
 | `memory/csvio.py`, `api_memory.py` | CSV import/export; REST endpoints for the memory |
 
@@ -103,7 +104,18 @@ with strict isolation between novels and a small context (8B–12B models, 4–8
   a longer entry's match is ignored ("Spell" in "Nightmare Spell"). If a form is
   missing, that segment is retried once with a reminder; the version missing fewer
   forms is kept and the rest is stored in `segments.glossary_warning` (shown in
-  events, `engine show`, compare reports and the API).
+  events, `engine show`, compare reports and the API). Glossary entries may list
+  `aliases`: other accepted Arabic forms such as broken plurals (كابوس → كوابيس).
+- **Gender check** (`memory/gender.py`): runs on narration segments only, with «…»
+  removed. It looks at the word directly before a character's Arabic name or alias.
+  For a male character, a feminine form is an error: كانت/بدأت/أصبحت/ظلت/صارت/باتت, or
+  a verb in ـت (also with an object pronoun, «أعطته ساني»). Nouns such as صوت/أخت,
+  plurals in ـات and masculine verbs whose root ends in ت (التفت) are excluded. For a
+  female character, a masculine auxiliary or common narrative verb is an error. A hit
+  shares the segment's single retry with the name/term check; what remains goes to
+  `segments.gender_warning`. Character lines in the context block carry the rule with
+  a corrected example (✗ نظرت ساني ✓ نظر ساني). A phrasebook note "adapt gender to
+  subject" makes the block say the Arabic is masculine and must agree with the subject.
 - **After a chapter completes**, `translate` asks the model once (JSON mode) to type
   and render new capitalised names/terms as suggestions, and writes a ≤120-word Arabic
   summary used as context for the next chapter (`--no-extract`, `--no-summary`).

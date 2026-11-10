@@ -249,3 +249,8 @@ def test_phrase_gender_notes():
     assert "- nodded ← أومأ برأسه (بصيغة المذكّر؛ طابِقها مع جنس الفاعل)" in t
     assert "- shrugged ← هزّ كتفيه (للمؤنّث: هزّت كتفيها)" in t
     assert "- tsk ← تسك\n" in t + "\n"
+
+
+def test_term_aliases_shown():
+    mem = Memory(terms=(Term(1, "Nightmare", "كابوس", aliases=("كوابيس",)),))
+    assert "- Nightmare ← كابوس (وأيضًا: كوابيس)" in build_context(mem, ["Nightmares."]).text

@@ -30,6 +30,8 @@ from typing import Any, Literal
 from engine import db
 from engine.memory.consistency import missing_forms, reminder
 from engine.memory.context import DEFAULT_BUDGET, Memory, build_context, load_memory
+from engine.memory.gender import gender_issues
+from engine.memory.gender import reminder as gender_reminder
 from engine.translator.ollama_client import (
     ChatResult,
     ModelNotFoundError,
@@ -82,7 +84,10 @@ class Progress:
     skipped: bool = False
     fallback: bool = False  # batch was redone paragraph by paragraph
     warnings: list[str] = field(default_factory=list)  # "segment": approved forms missing
+    gender: list[str] = field(default_factory=list)  # "segment": wrong-gender characters
     glossary_warnings: int = 0  # segments flagged so far
+    gender_warnings: int = 0  # segments still with a gender problem after the retry
+    gender_detected: int = 0  # segments with a gender problem before the retry
     retries: int = 0  # consistency retries so far
     requests: int = 0  # model requests (for "group"/"done")
     eval_tokens: int = 0
@@ -137,14 +142,15 @@ async def translate_segments(
 ) -> AsyncIterator[Progress]:
     """Translate ``segments`` (no DB access). ``batch_size`` caps paragraphs per request."""
     total = len(segments)
-    done = failed = flagged = retries = 0
+    done = failed = flagged = retries = gender_flagged = gender_detected = 0
     all_tokens = all_ns = all_requests = 0
     results: list[ChatResult] = []  # model replies of the current batch
 
     def counts() -> dict[str, int]:
         return {
             "done": done, "failed": failed, "total": total,
-            "glossary_warnings": flagged, "retries": retries,
+            "glossary_warnings": flagged, "gender_warnings": gender_flagged,
+            "gender_detected": gender_detected, "retries": retries,
         }  # fmt: skip
 
     def messages(paragraphs: list[str], extra: str = "") -> list[dict[str, str]]:
@@ -162,19 +168,32 @@ async def translate_segments(
                 reply = item.text
         yield postprocess(parse_translation(reply, 1)[0], seg.text, seg.kind)
 
+    def problems(seg: Segment, text: str) -> tuple[list, list]:
+        if memory is None:
+            return [], []
+        return (
+            missing_forms(memory, seg.text, text),
+            gender_issues(memory, seg.text, seg.kind, text),
+        )
+
     async def finish(seg: Segment, text: str) -> AsyncIterator[Progress]:
-        """Consistency check (+ one retry), then the final "segment" event."""
-        nonlocal done, flagged, retries
-        missing = missing_forms(memory, seg.text, text) if memory else []
-        if missing:
+        """Name/term and gender checks (+ one shared retry), then the "segment" event."""
+        nonlocal done, flagged, gender_flagged, gender_detected, retries
+        missing, gender = problems(seg, text)
+        gender_detected += bool(gender)
+        if missing or gender:
             retries += 1
+            extra = "\n\n".join(
+                r for r in (reminder(missing) if missing else "",
+                            gender_reminder(gender) if gender else "") if r
+            )  # fmt: skip
             yield Progress("token", **counts(), text="\n")
             try:
-                async for item in translate_one(seg, reminder(missing)):
+                async for item in translate_one(seg, extra):
                     if isinstance(item, str):
-                        still = missing_forms(memory, seg.text, item)  # type: ignore[arg-type]
-                        if len(still) < len(missing):
-                            text, missing = item, still
+                        m2, g2 = problems(seg, item)
+                        if len(m2) + len(g2) < len(missing) + len(gender):
+                            text, missing, gender = item, m2, g2
                     else:
                         yield item
             except _FATAL:
@@ -183,8 +202,14 @@ async def translate_segments(
                 pass  # keep the first translation
         done += 1
         flagged += bool(missing)
+        gender_flagged += bool(gender)
         yield Progress(
-            "segment", **counts(), position=seg.index, text=text, warnings=[en for en, _ in missing]
+            "segment",
+            **counts(),
+            position=seg.index,
+            text=text,
+            warnings=[en for en, _ in missing],
+            gender=[en for en, _, _ in gender],
         )
 
     yield Progress("start", total=total)
@@ -291,7 +316,7 @@ async def translate_chapter(
         batch_size=batch_size,
     ):
         if ev.event == "segment":
-            db.save_machine_text(conn, ids[ev.position], ev.text, ev.warnings)
+            db.save_machine_text(conn, ids[ev.position], ev.text, ev.warnings, ev.gender)
         elif ev.event == "failed":
             db.mark_failed(conn, ids[ev.position], ev.error)
         yield ev

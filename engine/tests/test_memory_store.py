@@ -50,7 +50,7 @@ def test_migration_v2_to_v3_keeps_data(tmp_path):
     raw.close()
 
     conn = db.connect(path)
-    assert db.schema_version(conn) == len(db.MIGRATIONS) == 3
+    assert db.schema_version(conn) == len(db.MIGRATIONS)
     (term,) = store.list_entries(conn, "glossary", 1)
     assert (term.term_en, term.term_ar, term.notes, term.status) == (
         "Dream Realm", "عالم الأحلام", "n", "approved"

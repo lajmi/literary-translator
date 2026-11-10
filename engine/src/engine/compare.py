@@ -29,6 +29,8 @@ class Run:
     errors: dict[int, str] = field(default_factory=dict)  # position -> error
     skipped: set[int] = field(default_factory=set)  # copied as-is
     warnings: dict[int, list[str]] = field(default_factory=dict)  # position -> missing forms
+    gender: dict[int, list[str]] = field(default_factory=dict)  # position -> wrong-gender names
+    gender_detected: int = 0  # segments with a gender problem before the retry
     retries: int = 0
     requests: int = 0
     fallback_batches: int = 0
@@ -90,6 +92,8 @@ async def run_comparison(
                     run.texts[ev.position] = ev.text
                     if ev.warnings:
                         run.warnings[ev.position] = ev.warnings
+                    if ev.gender:
+                        run.gender[ev.position] = ev.gender
                     if ev.skipped:
                         run.skipped.add(ev.position)
                 elif ev.event == "failed":
@@ -99,6 +103,7 @@ async def run_comparison(
                 elif ev.event == "done":
                     run.requests = ev.requests
                     run.retries = ev.retries
+                    run.gender_detected = ev.gender_detected
                     run.eval_tokens = ev.eval_tokens
                     run.seconds = ev.seconds
                     run.tokens_per_second = ev.tokens_per_second
@@ -126,13 +131,15 @@ def render_markdown(c: Comparison) -> str:
         "## Summary",
         "",
         "| Run | Model | Batch size | Requests | Fallback batches | Failed | Glossary warnings "
-        "| Retries | Gen tokens | Gen time (s) | tok/s | Wall time (s) |",
-        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "| Gender errors before retry | Gender warnings | Retries | Gen tokens | Gen time (s) "
+        "| tok/s | Wall time (s) |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for r in c.runs:
         lines.append(
             f"| {r.label} | `{r.model}` | {r.batch_size} | {r.requests} | {r.fallback_batches} "
-            f"| {len(r.errors)} | {len(r.warnings)} | {r.retries} | {r.eval_tokens} "
+            f"| {len(r.errors)} | {len(r.warnings)} | {r.gender_detected} | {len(r.gender)} "
+            f"| {r.retries} | {r.eval_tokens} "
             f"| {r.seconds:.1f} | {r.tokens_per_second:.1f} "
             f"| {r.wall_seconds:.1f} |"
         )
@@ -164,5 +171,7 @@ def render_markdown(c: Comparison) -> str:
                 lines.append(f'<p dir="rtl">{_escape(r.texts.get(seg.index, ""))}</p>')
                 if seg.index in r.warnings:
                     lines += ["", f"⚠ missing: {', '.join(r.warnings[seg.index])}"]
+                if seg.index in r.gender:
+                    lines += ["", f"⚠ gender: {', '.join(r.gender[seg.index])}"]
             lines.append("")
     return "\n".join(lines)

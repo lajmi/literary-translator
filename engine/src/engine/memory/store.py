@@ -65,7 +65,11 @@ class Term:
     case_sensitive: bool = False
     notes: str = ""
     status: EntryStatus = "approved"
+    aliases: tuple[str, ...] = ()  # other accepted Arabic forms, e.g. broken plurals
     id: int | None = None
+
+    def arabic_forms(self) -> tuple[str, ...]:
+        return (self.term_ar, *self.aliases)
 
 
 @dataclass(frozen=True)
@@ -112,7 +116,9 @@ class _Spec:
 
 SPECS: dict[str, _Spec] = {
     "characters": _Spec("characters", Character, "name_en", json_cols=("aliases",)),
-    "glossary": _Spec("glossary", Term, "term_en", bool_cols=("case_sensitive",)),
+    "glossary": _Spec(
+        "glossary", Term, "term_en", json_cols=("aliases",), bool_cols=("case_sensitive",)
+    ),
     "phrasebook": _Spec("phrasebook", Phrase, "phrase_en", json_cols=("variants",)),
     "style": _Spec("style_rules", StyleRule, "", order_by="position, id"),
 }
@@ -141,7 +147,8 @@ def _from_row(kind: str, row: sqlite3.Row) -> Entry:
     wanted = {f.name for f in fields(spec.cls)}
     data = {k: row[k] for k in row.keys() if k in wanted}  # noqa: SIM118 (sqlite3.Row)
     if "aliases" in data:
-        data["aliases"] = tuple(Alias(**a) for a in json.loads(data["aliases"]))
+        raw = json.loads(data["aliases"])
+        data["aliases"] = tuple(Alias(**a) if isinstance(a, dict) else str(a) for a in raw)
     if "variants" in data:
         data["variants"] = tuple(json.loads(data["variants"]))
     for col in spec.bool_cols:
@@ -165,7 +172,14 @@ def validate(entry: Entry) -> Entry:
         if any(not a.en or not a.ar for a in entry.aliases):
             raise InvalidEntryError("every alias needs both en and ar")
     elif isinstance(entry, Term):
-        entry = replace(entry, term_en=entry.term_en.strip(), term_ar=entry.term_ar.strip())
+        term_ar = entry.term_ar.strip()
+        aliases = tuple(dict.fromkeys(a.strip() for a in entry.aliases if a.strip()))
+        entry = replace(
+            entry,
+            term_en=entry.term_en.strip(),
+            term_ar=term_ar,
+            aliases=tuple(a for a in aliases if a != term_ar),
+        )
         if not entry.term_en or not entry.term_ar:
             raise InvalidEntryError("a glossary term needs term_en and term_ar")
         if entry.category not in CATEGORIES:
@@ -376,7 +390,9 @@ def from_dict(kind: str, project_id: int | None, data: dict[str, Any]) -> Entry:
 def coerce(kind: str, data: dict[str, Any]) -> dict[str, Any]:
     """Convert loosely typed values (JSON lists, strings) to dataclass field types."""
     out = dict(data)
-    if "aliases" in out:
+    if "aliases" in out and kind == "glossary":
+        out["aliases"] = tuple(str(a) for a in out["aliases"] or ())
+    elif "aliases" in out:
         aliases = []
         for a in out["aliases"] or ():
             if isinstance(a, Alias):
