@@ -21,6 +21,7 @@ from engine.fileio import ImageError, UnsupportedFileError, is_png, load_chapter
 from engine.memory import extract, store
 from engine.memory.context import build_context, load_memory
 from engine.memory.postchapter import after_chapter
+from engine.memory.summary import SummaryError, summarize_chapter
 from engine.translator.ollama_client import OllamaClient, OllamaError
 from engine.translator.segmenter import DEFAULT_MAX_PARAGRAPHS, Segment, segment_chapter
 
@@ -174,13 +175,23 @@ async def _translate(args: argparse.Namespace, settings: Settings) -> int:
 
 
 async def _after_chapter(conn, client: OllamaClient, args: argparse.Namespace) -> None:
-    """Suggest new names/terms once the chapter is fully translated."""
-    if args.no_extract:
+    """Suggest new names/terms and summarise once the chapter is fully translated."""
+    if args.no_extract and args.no_summary:
         return
-    print("Looking for new names and terms...", file=sys.stderr)
-    after = await after_chapter(conn, client, args.chapter_id, extract=not args.no_extract)
+    print("Updating novel memory (suggestions, summary)...", file=sys.stderr)
+    after = await after_chapter(
+        conn,
+        client,
+        args.chapter_id,
+        extract=not args.no_extract,
+        summarize=not args.no_summary,
+    )
     if after.extract:
         _print_extract(after.extract, db.get_chapter(conn, args.chapter_id).project_id)
+    if after.summary:
+        print(f"Summary saved ({len(after.summary.summary_ar.split())} words).", file=sys.stderr)
+    for note in after.notes:
+        print(note, file=sys.stderr)
 
 
 def _print_extract(result: extract.ExtractResult, project_id: int) -> None:
@@ -193,6 +204,33 @@ def _print_extract(result: extract.ExtractResult, project_id: int) -> None:
         + (f"; review with: engine suggestions {project_id}" if result.stored else ""),
         file=sys.stderr,
     )
+
+
+def cmd_summarize(args: argparse.Namespace, settings: Settings) -> int:
+    async def run() -> int:
+        client = OllamaClient(
+            base_url=settings.ollama_url, model=settings.model, num_ctx=settings.num_ctx
+        )
+        with closing(db.connect(settings.resolved_db_path)) as conn:
+            if db.get_chapter(conn, args.chapter_id) is None:
+                return _die(f"chapter {args.chapter_id} not found")
+            if args.show:
+                saved = store.get_summary(conn, args.chapter_id)
+                print(saved.summary_ar if saved else "(no summary yet)")
+                return 0
+            await client.check()
+            summary = await summarize_chapter(conn, client, args.chapter_id)
+        print(summary.summary_ar)
+        print(
+            f"({len(summary.summary_ar.split())} words, {summary.generated_by_model})",
+            file=sys.stderr,
+        )
+        return 0
+
+    try:
+        return asyncio.run(run())
+    except (OllamaError, SummaryError) as exc:
+        return _die(str(exc))
 
 
 def cmd_extract(args: argparse.Namespace, settings: Settings) -> int:
@@ -510,7 +548,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--no-extract", action="store_true", help="don't suggest new names/terms afterwards"
     )
+    p.add_argument(
+        "--no-summary", action="store_true", help="don't summarise the chapter afterwards"
+    )
     p.set_defaults(func=cmd_translate)
+
+    p = sub.add_parser("summarize", help="write the short Arabic summary of a chapter")
+    p.add_argument("chapter_id", type=int)
+    p.add_argument("--show", action="store_true", help="print the saved summary only")
+    p.set_defaults(func=cmd_summarize)
 
     p = sub.add_parser("extract", help="suggest new names/terms found in a chapter")
     p.add_argument("chapter_id", type=int)

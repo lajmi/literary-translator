@@ -92,15 +92,11 @@ def test_translate_uses_file_model_and_num_ctx_flag(tmp_path, monkeypatch):
     cli.main(["--db", dbp, "new-project", "P"])
     cli.main(["--db", dbp, "import", "1", str(src)])
 
-    assert cli.main(["--db", dbp, "translate", "1", "--quiet", "--no-extract"]) == 0
+    assert cli.main(["--db", dbp, "translate", "1", "--quiet", "--no-extract", "--no-summary"]) == 0
     assert (fake.models_used, fake.num_ctx_used) == (["qwen3:8b"], [4096])
 
     fake.models_used.clear()
     fake.num_ctx_used.clear()
-    assert (
-        cli.main(
-            ["--db", dbp, "translate", "1", "--retranslate", "--num-ctx", "2048", "--no-extract"]
-        )
-        == 0
-    )
+    args = ["--db", dbp, "translate", "1", "--retranslate", "--num-ctx", "2048"]
+    assert cli.main([*args, "--no-extract", "--no-summary"]) == 0
     assert fake.num_ctx_used == [2048]

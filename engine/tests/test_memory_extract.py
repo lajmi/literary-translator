@@ -203,8 +203,8 @@ def test_translate_runs_extraction_when_chapter_complete(tmp_path, monkeypatch, 
     pid = db.create_project(conn, "P").id
     db.create_chapter(conn, pid, "C", segment_chapter("\n\n".join(TEXTS)))
     conn.close()
-    assert cli.main(["--db", dbp, "translate", "1", "--quiet"]) == 0
+    assert cli.main(["--db", dbp, "translate", "1", "--quiet", "--no-summary"]) == 0
     err = capsys.readouterr().err
-    assert "Looking for new names and terms" in err
+    assert "Updating novel memory" in err
     assert "Suggestions skipped" in err  # the fake translator doesn't speak JSON
     assert len(fake.requests) == 1 + 2  # translation batch + JSON request and its retry
