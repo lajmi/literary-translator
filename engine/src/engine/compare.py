@@ -14,6 +14,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from engine.memory.context import DEFAULT_BUDGET, Memory
 from engine.pipeline import Progress, translate_segments
 from engine.translator.ollama_client import OllamaClient
 from engine.translator.segmenter import Segment
@@ -27,6 +28,8 @@ class Run:
     texts: dict[int, str] = field(default_factory=dict)  # position -> translation
     errors: dict[int, str] = field(default_factory=dict)  # position -> error
     skipped: set[int] = field(default_factory=set)  # copied as-is
+    warnings: dict[int, list[str]] = field(default_factory=dict)  # position -> missing forms
+    retries: int = 0
     requests: int = 0
     fallback_batches: int = 0
     eval_tokens: int = 0
@@ -43,6 +46,7 @@ class Comparison:
     runs: list[Run]
     num_ctx: int
     temperature: float
+    memory_note: str = ""  # e.g. "12 characters, 30 terms, 4 style rules"
     created_at: datetime = field(default_factory=datetime.now)
 
 
@@ -62,6 +66,8 @@ async def run_comparison(
     batch_sizes: Sequence[int],
     client_for: Callable[[str], OllamaClient],
     on_event: Callable[[Run, Progress], None] | None = None,
+    memory: Memory | None = None,
+    context_budget: int = DEFAULT_BUDGET,
 ) -> list[Run]:
     """Translate ``segments`` once per (model, batch size), models outermost so
     each model is loaded only once. Raises if a model is not available."""
@@ -73,9 +79,17 @@ async def run_comparison(
         for batch_size in batch_sizes:
             run = Run(_label(len(runs)), model, batch_size)
             started = time.perf_counter()
-            async for ev in translate_segments(client, segments, batch_size=batch_size):
+            async for ev in translate_segments(
+                client,
+                segments,
+                batch_size=batch_size,
+                memory=memory,
+                context_budget=context_budget,
+            ):
                 if ev.event == "segment":
                     run.texts[ev.position] = ev.text
+                    if ev.warnings:
+                        run.warnings[ev.position] = ev.warnings
                     if ev.skipped:
                         run.skipped.add(ev.position)
                 elif ev.event == "failed":
@@ -84,6 +98,7 @@ async def run_comparison(
                     run.fallback_batches += 1
                 elif ev.event == "done":
                     run.requests = ev.requests
+                    run.retries = ev.retries
                     run.eval_tokens = ev.eval_tokens
                     run.seconds = ev.seconds
                     run.tokens_per_second = ev.tokens_per_second
@@ -106,17 +121,19 @@ def render_markdown(c: Comparison) -> str:
         f"{skipped} copied as-is)",
         f"- Generated: {c.created_at:%Y-%m-%d %H:%M}",
         f"- Settings: num_ctx {c.num_ctx}, temperature {c.temperature}",
+        f"- Novel memory: {c.memory_note or 'not used'}",
         "",
         "## Summary",
         "",
-        "| Run | Model | Batch size | Requests | Fallback batches | Failed | Gen tokens "
-        "| Gen time (s) | tok/s | Wall time (s) |",
-        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "| Run | Model | Batch size | Requests | Fallback batches | Failed | Glossary warnings "
+        "| Retries | Gen tokens | Gen time (s) | tok/s | Wall time (s) |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for r in c.runs:
         lines.append(
             f"| {r.label} | `{r.model}` | {r.batch_size} | {r.requests} | {r.fallback_batches} "
-            f"| {len(r.errors)} | {r.eval_tokens} | {r.seconds:.1f} | {r.tokens_per_second:.1f} "
+            f"| {len(r.errors)} | {len(r.warnings)} | {r.retries} | {r.eval_tokens} "
+            f"| {r.seconds:.1f} | {r.tokens_per_second:.1f} "
             f"| {r.wall_seconds:.1f} |"
         )
     lines += [
@@ -145,5 +162,7 @@ def render_markdown(c: Comparison) -> str:
                 lines.append(f"*Failed:* {_escape(r.errors[seg.index])}")
             else:
                 lines.append(f'<p dir="rtl">{_escape(r.texts.get(seg.index, ""))}</p>')
+                if seg.index in r.warnings:
+                    lines += ["", f"⚠ missing: {', '.join(r.warnings[seg.index])}"]
             lines.append("")
     return "\n".join(lines)

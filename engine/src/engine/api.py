@@ -48,6 +48,8 @@ class SegmentOut(BaseModel):
     machine_text: str | None
     final_text: str | None
     status: str
+    error: str | None = None
+    glossary_warning: list[str] | None = None  # approved names/terms missing in machine_text
 
 
 class ChapterOut(BaseModel):
@@ -162,7 +164,11 @@ def create_app(
             with open_db() as conn:
                 try:
                     async for ev in pipeline.translate_chapter(
-                        conn, client, chapter_id, retranslate=retranslate
+                        conn,
+                        client,
+                        chapter_id,
+                        retranslate=retranslate,
+                        context_budget=settings.context_budget,
                     ):
                         yield json.dumps(ev.to_dict(), ensure_ascii=False) + "\n"
                 except Exception as exc:  # report to the client; stream already started

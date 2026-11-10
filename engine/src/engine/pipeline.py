@@ -11,16 +11,25 @@ Failure policy:
   status 'failed' with the error) and the run continues.
 - Only "Ollama is down" / "model missing" abort the run, since every later
   request would fail the same way.
+
+Novel memory (when a ``Memory`` is given): each request's system prompt gets the
+memory block for that batch. After parsing, every segment is checked for the
+approved Arabic form of each name/term found in its source; if any is missing,
+that segment is retried once with an explicit reminder. The version missing
+fewer forms is kept (the original on a tie) and what is still missing is
+reported as the segment's glossary warnings.
 """
 
 from __future__ import annotations
 
 import sqlite3
 from collections.abc import AsyncIterator, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
 from engine import db
+from engine.memory.consistency import missing_forms, reminder
+from engine.memory.context import DEFAULT_BUDGET, Memory, build_context, load_memory
 from engine.translator.ollama_client import (
     ChatResult,
     ModelNotFoundError,
@@ -31,7 +40,6 @@ from engine.translator.ollama_client import (
 )
 from engine.translator.postprocess import postprocess
 from engine.translator.prompts import (
-    GlossaryEntry,
     MarkerMismatchError,
     build_messages,
     parse_translation,
@@ -57,7 +65,8 @@ class Progress:
 
     start    total = segments in this run
     token    text = streamed model output
-    segment  position + text = final translation (skipped=True: copied as-is)
+    segment  position + text = final translation (skipped=True: copied as-is),
+             warnings = approved names/terms still missing after the retry
     failed   position + error
     group    a batch finished; eval stats for that batch
     done     cumulative counts and eval stats
@@ -72,6 +81,9 @@ class Progress:
     error: str = ""
     skipped: bool = False
     fallback: bool = False  # batch was redone paragraph by paragraph
+    warnings: list[str] = field(default_factory=list)  # "segment": approved forms missing
+    glossary_warnings: int = 0  # segments flagged so far
+    retries: int = 0  # consistency retries so far
     requests: int = 0  # model requests (for "group"/"done")
     eval_tokens: int = 0
     seconds: float = 0.0
@@ -118,38 +130,77 @@ async def translate_segments(
     client: OllamaClient,
     segments: Sequence[Segment],
     *,
-    glossary: Sequence[GlossaryEntry] = (),
-    style_rules: Sequence[str] = (),
+    memory: Memory | None = None,
+    context_budget: int = DEFAULT_BUDGET,
     token_budget: int = DEFAULT_TOKEN_BUDGET,
     batch_size: int = DEFAULT_MAX_PARAGRAPHS,
 ) -> AsyncIterator[Progress]:
     """Translate ``segments`` (no DB access). ``batch_size`` caps paragraphs per request."""
     total = len(segments)
-    done = failed = 0
+    done = failed = flagged = retries = 0
     all_tokens = all_ns = all_requests = 0
+    results: list[ChatResult] = []  # model replies of the current batch
 
-    def messages(paragraphs: list[str]) -> list[dict[str, str]]:
-        return build_messages(paragraphs, glossary, style_rules)
+    def counts() -> dict[str, int]:
+        return {
+            "done": done, "failed": failed, "total": total,
+            "glossary_warnings": flagged, "retries": retries,
+        }  # fmt: skip
+
+    def messages(paragraphs: list[str], extra: str = "") -> list[dict[str, str]]:
+        context = build_context(memory, paragraphs, context_budget).text if memory else ""
+        return build_messages(paragraphs, context, extra)
+
+    async def translate_one(seg: Segment, extra: str = "") -> AsyncIterator[Progress | str]:
+        """Single-paragraph request: yields token events, then the clean text."""
+        reply = ""
+        async for item in _stream(client, messages([seg.text], extra)):
+            if isinstance(item, str):
+                yield Progress("token", **counts(), text=item)
+            else:
+                results.append(item)
+                reply = item.text
+        yield postprocess(parse_translation(reply, 1)[0], seg.text, seg.kind)
+
+    async def finish(seg: Segment, text: str) -> AsyncIterator[Progress]:
+        """Consistency check (+ one retry), then the final "segment" event."""
+        nonlocal done, flagged, retries
+        missing = missing_forms(memory, seg.text, text) if memory else []
+        if missing:
+            retries += 1
+            yield Progress("token", **counts(), text="\n")
+            try:
+                async for item in translate_one(seg, reminder(missing)):
+                    if isinstance(item, str):
+                        still = missing_forms(memory, seg.text, item)  # type: ignore[arg-type]
+                        if len(still) < len(missing):
+                            text, missing = item, still
+                    else:
+                        yield item
+            except _FATAL:
+                raise
+            except _RECOVERABLE:
+                pass  # keep the first translation
+        done += 1
+        flagged += bool(missing)
+        yield Progress(
+            "segment", **counts(), position=seg.index, text=text, warnings=[en for en, _ in missing]
+        )
 
     yield Progress("start", total=total)
 
-    to_translate: list[Segment] = []
     for seg in segments:
-        if is_translatable(seg.text):
-            to_translate.append(seg)
-        else:  # scene break / punctuation only: never sent to the model
+        if not is_translatable(seg.text):  # scene break / punctuation only: never sent
             done += 1
-            yield Progress(
-                "segment", done, failed, total, position=seg.index, text=seg.text, skipped=True
-            )
+            yield Progress("segment", **counts(), position=seg.index, text=seg.text, skipped=True)
 
-    for group in plan_batches(to_translate, token_budget=token_budget, batch_size=batch_size):
-        results: list[ChatResult] = []
+    for group in plan_batches(segments, token_budget=token_budget, batch_size=batch_size):
+        results = []
         texts: list[str] | None = None
         try:
             async for item in _stream(client, messages([s.text for s in group])):
                 if isinstance(item, str):
-                    yield Progress("token", done, failed, total, text=item)
+                    yield Progress("token", **counts(), text=item)
                 else:
                     results.append(item)
             parsed = parse_translation(results[-1].text, len(group))
@@ -161,31 +212,26 @@ async def translate_segments(
 
         if texts is not None:
             for seg, text in zip(group, texts, strict=True):
-                done += 1
-                yield Progress("segment", done, failed, total, position=seg.index, text=text)
+                async for ev in finish(seg, text):
+                    yield ev
         else:
             # Redo the batch one paragraph at a time; isolate any failures.
             for seg in group:
-                yield Progress("token", done, failed, total, text="\n")
-                reply = ""
+                yield Progress("token", **counts(), text="\n")
                 try:
-                    async for item in _stream(client, messages([seg.text])):
+                    async for item in translate_one(seg):
                         if isinstance(item, str):
-                            yield Progress("token", done, failed, total, text=item)
+                            text = item
                         else:
-                            results.append(item)
-                            reply = item.text
-                    text = postprocess(parse_translation(reply, 1)[0], seg.text, seg.kind)
+                            yield item
                 except _FATAL:
                     raise
                 except _RECOVERABLE as exc:
                     failed += 1
-                    yield Progress(
-                        "failed", done, failed, total, position=seg.index, error=str(exc)
-                    )
+                    yield Progress("failed", **counts(), position=seg.index, error=str(exc))
                     continue
-                done += 1
-                yield Progress("segment", done, failed, total, position=seg.index, text=text)
+                async for ev in finish(seg, text):
+                    yield ev
 
         tokens = sum(r.eval_count for r in results)
         ns = sum(r.eval_duration_ns for r in results)
@@ -194,9 +240,7 @@ async def translate_segments(
         all_requests += len(results)
         yield Progress(
             "group",
-            done,
-            failed,
-            total,
+            **counts(),
             fallback=texts is None,
             requests=len(results),
             eval_tokens=tokens,
@@ -206,9 +250,7 @@ async def translate_segments(
 
     yield Progress(
         "done",
-        done,
-        failed,
-        total,
+        **counts(),
         requests=all_requests,
         eval_tokens=all_tokens,
         seconds=all_ns / 1e9,
@@ -222,28 +264,34 @@ async def translate_chapter(
     chapter_id: int,
     *,
     retranslate: bool = False,
-    glossary: Sequence[GlossaryEntry] = (),
-    style_rules: Sequence[str] = (),
+    use_memory: bool = True,
+    context_budget: int = DEFAULT_BUDGET,
     token_budget: int = DEFAULT_TOKEN_BUDGET,
     batch_size: int = DEFAULT_MAX_PARAGRAPHS,
 ) -> AsyncIterator[Progress]:
     """Translate a stored chapter's pending and failed segments (all of them if
-    ``retranslate``), saving each one as soon as it is ready."""
-    if db.get_chapter(conn, chapter_id) is None:
+    ``retranslate``), saving each one as soon as it is ready. Uses the project's
+    approved memory and the previous chapter's summary unless ``use_memory`` is off."""
+    chapter = db.get_chapter(conn, chapter_id)
+    if chapter is None:
         raise KeyError(f"chapter {chapter_id} not found")
+    memory = None
+    if use_memory:
+        prev = db.previous_chapter(conn, chapter_id)
+        memory = load_memory(conn, chapter.project_id, prev.id if prev else None)
     rows = db.list_segments(conn, chapter_id, status=None if retranslate else ("pending", "failed"))
     ids = {r.position: r.id for r in rows}
     segments = [Segment(r.position, r.source_text, r.kind) for r in rows]  # type: ignore[arg-type]
     async for ev in translate_segments(
         client,
         segments,
-        glossary=glossary,
-        style_rules=style_rules,
+        memory=memory,
+        context_budget=context_budget,
         token_budget=token_budget,
         batch_size=batch_size,
     ):
         if ev.event == "segment":
-            db.save_machine_text(conn, ids[ev.position], ev.text)
+            db.save_machine_text(conn, ids[ev.position], ev.text, ev.warnings)
         elif ev.event == "failed":
             db.mark_failed(conn, ids[ev.position], ev.error)
         yield ev

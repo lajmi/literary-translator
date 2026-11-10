@@ -114,7 +114,13 @@ async def _translate(args: argparse.Namespace, settings: Settings) -> int:
         if db.get_chapter(conn, args.chapter_id) is None:
             return _die(f"chapter {args.chapter_id} not found")
         async for ev in pipeline.translate_chapter(
-            conn, client, args.chapter_id, retranslate=args.retranslate, batch_size=args.batch_size
+            conn,
+            client,
+            args.chapter_id,
+            retranslate=args.retranslate,
+            batch_size=args.batch_size,
+            use_memory=not args.no_memory,
+            context_budget=settings.context_budget,
         ):
             if ev.event == "start":
                 print(
@@ -130,6 +136,12 @@ async def _translate(args: argparse.Namespace, settings: Settings) -> int:
                 print(f"[#{ev.position} copied as-is: {ev.text!r}]", file=sys.stderr)
             elif ev.event == "failed":
                 print(f"\n[#{ev.position} FAILED: {ev.error}]", file=sys.stderr, flush=True)
+            elif ev.event == "segment" and ev.warnings:
+                print(
+                    f"\n[#{ev.position} glossary warning: {', '.join(ev.warnings)}]",
+                    file=sys.stderr,
+                    flush=True,
+                )
             elif ev.event == "group":
                 note = " (paragraph-by-paragraph fallback)" if ev.fallback else ""
                 print(
@@ -142,6 +154,7 @@ async def _translate(args: argparse.Namespace, settings: Settings) -> int:
                 wall = time.perf_counter() - started
                 print(
                     f"Done: {ev.done}/{ev.total} segments, {ev.failed} failed, "
+                    f"{ev.glossary_warnings} with glossary warnings ({ev.retries} retries), "
                     f"{ev.requests} requests, {ev.eval_tokens} tokens generated in "
                     f"{ev.seconds:.1f}s ({ev.tokens_per_second:.1f} tok/s); wall time {wall:.1f}s",
                     file=sys.stderr,
@@ -168,6 +181,10 @@ async def _compare(args: argparse.Namespace, settings: Settings) -> int:
         if ch is None:
             return _die(f"chapter {args.chapter_id} not found")
         rows = [r for r in db.list_segments(conn, ch.id) if r.position >= args.start]
+        memory = None
+        if not args.no_memory:
+            prev = db.previous_chapter(conn, ch.id)
+            memory = load_memory(conn, ch.project_id, prev.id if prev else None)
     if args.limit:
         rows = rows[: args.limit]
     if not rows:
@@ -193,7 +210,23 @@ async def _compare(args: argparse.Namespace, settings: Settings) -> int:
         elif ev.event == "failed":
             print(f"[{run.label}] #{ev.position} failed: {ev.error}", file=sys.stderr)
 
-    runs = await compare.run_comparison(segments, models, args.batch_size, client_for, on_event)
+    runs = await compare.run_comparison(
+        segments,
+        models,
+        args.batch_size,
+        client_for,
+        on_event,
+        memory=memory,
+        context_budget=settings.context_budget,
+    )
+    memory_note = (
+        f"{len(memory.characters)} characters, {len(memory.terms)} terms, "
+        f"{len(memory.phrases)} phrases, {len(memory.style_rules)} style rules, "
+        f"previous summary {'yes' if memory.previous_summary else 'no'}, "
+        f"budget {settings.context_budget} tokens"
+        if memory
+        else ""
+    )
     sample = client_for(models[0])
     report = compare.render_markdown(
         compare.Comparison(
@@ -203,6 +236,7 @@ async def _compare(args: argparse.Namespace, settings: Settings) -> int:
             runs=runs,
             num_ctx=sample.num_ctx,
             temperature=sample.temperature,
+            memory_note=memory_note,
         )
     )
     out = Path(args.out or f"compare-ch{ch.id}-{datetime.now():%Y%m%d-%H%M%S}.md")
@@ -285,6 +319,9 @@ def cmd_show(args: argparse.Namespace, settings: Settings) -> int:
     total = args.width or shutil.get_terminal_size((120, 24)).columns
     col = max(20, (total - 3) // 2)
     print(f"Chapter {ch.id}: {ch.title}")
+    flagged = [s for s in segs if s.glossary_warning]
+    if flagged:
+        print(f"{len(flagged)} segment(s) with glossary warnings")
     print("=" * (col * 2 + 3))
     for s in segs:
         ar = s.final_text or s.machine_text or (f"[failed: {s.error}]" if s.error else "—")
@@ -294,6 +331,8 @@ def cmd_show(args: argparse.Namespace, settings: Settings) -> int:
             en = left[i] if i < len(left) else ""
             a = right[i] if i < len(right) else ""
             print(f"{en}{' ' * (col - _display_width(en))} │ {a}")
+        if s.glossary_warning:
+            print(f"⚠ missing: {', '.join(s.glossary_warning)}")
         print("-" * (col * 2 + 3))
     return 0
 
@@ -357,6 +396,8 @@ def build_parser() -> argparse.ArgumentParser:
         type=_positive_int,
         help="model context window in tokens (default: settings file, else 8192)",
     )
+    p.add_argument("--no-memory", action="store_true", help="don't inject novel memory")
+    p.add_argument("--context-budget", type=_positive_int, help="memory token budget (default 800)")
     p.set_defaults(func=cmd_translate)
 
     p = sub.add_parser(
@@ -384,6 +425,8 @@ def build_parser() -> argparse.ArgumentParser:
         type=_positive_int,
         help="model context window in tokens (default: settings file, else 8192)",
     )
+    p.add_argument("--no-memory", action="store_true", help="don't inject novel memory")
+    p.add_argument("--context-budget", type=_positive_int, help="memory token budget (default 800)")
     p.set_defaults(func=cmd_compare)
 
     p = sub.add_parser("context", help="print the novel memory injected for one batch (debug)")

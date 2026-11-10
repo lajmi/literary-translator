@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
 
 SYSTEM_PROMPT = """\
 أنت مترجم أدبي محترف تنقل الروايات من الإنجليزية إلى العربية الفصحى المعاصرة.
@@ -32,32 +31,14 @@ USER_PREFIX = "ترجم الفقرات التالية إلى العربية:"
 _MARKER_RE = re.compile(r"\[\[\s*(\d+)\s*\]\]")
 
 
-@dataclass(frozen=True)
-class GlossaryEntry:
-    source: str
-    target: str
-    note: str = ""
-
-
 class MarkerMismatchError(ValueError):
     """The model's reply did not contain exactly the expected paragraph markers."""
 
 
-def build_system_prompt(
-    glossary: Sequence[GlossaryEntry] = (), style_rules: Sequence[str] = ()
-) -> str:
-    parts = [SYSTEM_PROMPT]
-    if glossary:
-        lines = []
-        for e in glossary:
-            line = f"- {e.source} ← {e.target}"
-            if e.note:
-                line += f" ({e.note})"
-            lines.append(line)
-        parts.append("مسرد المصطلحات والأسماء (التزم بهذه الترجمات حرفيًا):\n" + "\n".join(lines))
-    if style_rules:
-        parts.append("قواعد أسلوبية إضافية:\n" + "\n".join(f"- {r}" for r in style_rules))
-    return "\n\n".join(parts)
+def build_system_prompt(context: str = "") -> str:
+    """Base instructions, plus the novel-memory block (names, terms, phrases,
+    style rules, previous-chapter summary) built by ``engine.memory.context``."""
+    return f"{SYSTEM_PROMPT}\n\n{context}" if context else SYSTEM_PROMPT
 
 
 def format_paragraphs(paragraphs: Sequence[str]) -> str:
@@ -65,16 +46,18 @@ def format_paragraphs(paragraphs: Sequence[str]) -> str:
 
 
 def build_messages(
-    paragraphs: Sequence[str],
-    glossary: Sequence[GlossaryEntry] = (),
-    style_rules: Sequence[str] = (),
+    paragraphs: Sequence[str], context: str = "", reminder: str = ""
 ) -> list[dict[str, str]]:
-    """Chat messages for translating ``paragraphs`` (in order) in one request."""
+    """Chat messages for translating ``paragraphs`` (in order) in one request.
+    ``reminder`` is appended to the user message (used for consistency retries)."""
     if not paragraphs:
         raise ValueError("paragraphs must not be empty")
+    user = f"{USER_PREFIX}\n\n{format_paragraphs(paragraphs)}"
+    if reminder:
+        user += f"\n\n{reminder}"
     return [
-        {"role": "system", "content": build_system_prompt(glossary, style_rules)},
-        {"role": "user", "content": f"{USER_PREFIX}\n\n{format_paragraphs(paragraphs)}"},
+        {"role": "system", "content": build_system_prompt(context)},
+        {"role": "user", "content": user},
     ]
 
 

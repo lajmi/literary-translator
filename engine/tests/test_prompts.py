@@ -2,7 +2,6 @@ import pytest
 
 from engine.translator.prompts import (
     SYSTEM_PROMPT,
-    GlossaryEntry,
     MarkerMismatchError,
     build_messages,
     build_system_prompt,
@@ -30,18 +29,12 @@ def test_empty_paragraphs_rejected():
         build_messages([])
 
 
-def test_glossary_and_style_rules_injected():
-    prompt = build_system_prompt(
-        glossary=[
-            GlossaryEntry("Mr. Darcy", "السيد دارسي"),
-            GlossaryEntry("Longbourn", "لونغبورن", "اسم ضيعة"),
-        ],
-        style_rules=["استخدم الجمل القصيرة"],
+def test_context_and_reminder_injected():
+    msgs = build_messages(
+        ["Sunny shrugged."], context="ذاكرة الرواية:\n- Sunny ← صني", reminder="تنبيه"
     )
-    assert "- Mr. Darcy ← السيد دارسي" in prompt
-    assert "- Longbourn ← لونغبورن (اسم ضيعة)" in prompt
-    assert "- استخدم الجمل القصيرة" in prompt
-    assert prompt.startswith(SYSTEM_PROMPT)
+    assert msgs[0]["content"] == SYSTEM_PROMPT + "\n\nذاكرة الرواية:\n- Sunny ← صني"
+    assert msgs[1]["content"].endswith("[[1]]\nSunny shrugged.\n\nتنبيه")
 
 
 def test_no_optional_sections_when_empty():
