@@ -103,6 +103,17 @@ async def _stream(
     yield result
 
 
+def plan_batches(
+    segments: Sequence[Segment],
+    *,
+    token_budget: int = DEFAULT_TOKEN_BUDGET,
+    batch_size: int = DEFAULT_MAX_PARAGRAPHS,
+) -> list[list[Segment]]:
+    """The model requests a run will make: translatable segments, batched."""
+    translatable = [s for s in segments if is_translatable(s.text)]
+    return group_segments(translatable, token_budget=token_budget, max_paragraphs=batch_size)
+
+
 async def translate_segments(
     client: OllamaClient,
     segments: Sequence[Segment],
@@ -132,7 +143,7 @@ async def translate_segments(
                 "segment", done, failed, total, position=seg.index, text=seg.text, skipped=True
             )
 
-    for group in group_segments(to_translate, token_budget=token_budget, max_paragraphs=batch_size):
+    for group in plan_batches(to_translate, token_budget=token_budget, batch_size=batch_size):
         results: list[ChatResult] = []
         texts: list[str] | None = None
         try:

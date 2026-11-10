@@ -16,6 +16,7 @@ Keys / environment variables:
     ollama_url    LT_OLLAMA_URL    Ollama base URL, must be local (default http://localhost:11434)
     num_ctx       LT_NUM_CTX       context window in tokens (default 8192)
     db_path       LT_DB_PATH       SQLite file (default <user data dir>/library.db)
+    context_budget LT_CONTEXT_BUDGET max tokens of novel memory per request (default 800)
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ DEFAULT_OLLAMA_URL = "http://localhost:11434"
 DEFAULT_MODEL = "gemma3:12b"
 DEFAULT_VISION_MODEL = "gemma3:12b"
 DEFAULT_NUM_CTX = 8192
+DEFAULT_CONTEXT_BUDGET = 800
 
 _FILE_KEYS: dict[str, type] = {
     "model": str,
@@ -40,6 +42,7 @@ _FILE_KEYS: dict[str, type] = {
     "ollama_url": str,
     "num_ctx": int,
     "db_path": str,
+    "context_budget": int,
 }
 _ENV_KEYS = {
     "model": "LT_MODEL",
@@ -47,6 +50,7 @@ _ENV_KEYS = {
     "ollama_url": "LT_OLLAMA_URL",
     "num_ctx": "LT_NUM_CTX",
     "db_path": "LT_DB_PATH",
+    "context_budget": "LT_CONTEXT_BUDGET",
 }
 
 
@@ -100,6 +104,7 @@ class Settings:
     vision_model: str = DEFAULT_VISION_MODEL
     num_ctx: int = DEFAULT_NUM_CTX
     db_path: Path | None = None
+    context_budget: int = DEFAULT_CONTEXT_BUDGET
 
     @property
     def resolved_db_path(self) -> Path:
@@ -125,6 +130,14 @@ class Settings:
             except ValueError as exc:
                 raise SettingsError(f"num_ctx must be an integer: {values['num_ctx']!r}") from exc
             settings = replace(settings, num_ctx=_positive("num_ctx", num_ctx))
+        if "context_budget" in values:
+            try:
+                budget = int(values["context_budget"])
+            except ValueError as exc:
+                raise SettingsError(
+                    f"context_budget must be an integer: {values['context_budget']!r}"
+                ) from exc
+            settings = replace(settings, context_budget=_positive("context_budget", budget))
         if "db_path" in values:
             settings = replace(settings, db_path=Path(values["db_path"]))
         return settings

@@ -17,6 +17,7 @@ from pathlib import Path
 from engine import compare, db, ocr, pipeline
 from engine.config import Settings, SettingsError, settings_path
 from engine.fileio import ImageError, UnsupportedFileError, is_png, load_chapter
+from engine.memory.context import build_context, load_memory
 from engine.translator.ollama_client import OllamaClient, OllamaError
 from engine.translator.segmenter import DEFAULT_MAX_PARAGRAPHS, Segment, segment_chapter
 
@@ -28,6 +29,7 @@ def _settings(args: argparse.Namespace) -> Settings:
         ollama_url=args.ollama_url or s.ollama_url,
         model=args.model or s.model,
         num_ctx=getattr(args, "num_ctx", None) or s.num_ctx,
+        context_budget=getattr(args, "context_budget", None) or s.context_budget,
         db_path=Path(args.db) if args.db else s.db_path,
     )
 
@@ -247,6 +249,33 @@ def _wrap(text: str, width: int) -> list[str]:
     return lines or [""]
 
 
+def cmd_context(args: argparse.Namespace, settings: Settings) -> int:
+    """Print exactly what memory would be injected for one batch of a chapter."""
+    with closing(db.connect(settings.resolved_db_path)) as conn:
+        ch = db.get_chapter(conn, args.chapter_id)
+        if ch is None:
+            return _die(f"chapter {args.chapter_id} not found")
+        rows = db.list_segments(conn, ch.id)
+        prev = db.previous_chapter(conn, ch.id)
+        memory = load_memory(conn, ch.project_id, prev.id if prev else None)
+    segments = [Segment(r.position, r.source_text, r.kind) for r in rows]  # type: ignore[arg-type]
+    batches = pipeline.plan_batches(segments, batch_size=args.batch_size)
+    if not 1 <= args.batch <= len(batches):
+        return _die(f"batch must be between 1 and {len(batches)}")
+    batch = batches[args.batch - 1]
+    block = build_context(memory, [s.text for s in batch], settings.context_budget)
+    print(
+        f"Chapter {ch.id}, batch {args.batch}/{len(batches)}: segments "
+        f"#{batch[0].index}-#{batch[-1].index}; ~{block.tokens} tokens "
+        f"(budget {settings.context_budget})"
+        + (f"; dropped: {', '.join(block.dropped)}" if block.dropped else "")
+        + ("; OVER BUDGET (characters/style rules are never dropped)" if block.over_budget else ""),
+        file=sys.stderr,
+    )
+    print(block.text or "(nothing to inject)")
+    return 0
+
+
 def cmd_show(args: argparse.Namespace, settings: Settings) -> int:
     with closing(db.connect(settings.resolved_db_path)) as conn:
         ch = db.get_chapter(conn, args.chapter_id)
@@ -356,6 +385,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="model context window in tokens (default: settings file, else 8192)",
     )
     p.set_defaults(func=cmd_compare)
+
+    p = sub.add_parser("context", help="print the novel memory injected for one batch (debug)")
+    p.add_argument("chapter_id", type=int)
+    p.add_argument("--batch", type=_positive_int, default=1, help="batch number (default 1)")
+    p.add_argument(
+        "--batch-size",
+        type=_positive_int,
+        default=DEFAULT_MAX_PARAGRAPHS,
+        help=f"paragraphs per request, as for translate (default {DEFAULT_MAX_PARAGRAPHS})",
+    )
+    p.add_argument("--context-budget", type=_positive_int, help="token budget (default 800)")
+    p.set_defaults(func=cmd_context)
 
     p = sub.add_parser("show", help="print a chapter EN / AR side by side")
     p.add_argument("chapter_id", type=int)
