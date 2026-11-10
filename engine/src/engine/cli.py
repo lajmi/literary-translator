@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import re
 import shutil
 import sys
 import time
@@ -17,7 +18,9 @@ from pathlib import Path
 from engine import compare, db, ocr, pipeline
 from engine.config import Settings, SettingsError, settings_path
 from engine.fileio import ImageError, UnsupportedFileError, is_png, load_chapter
+from engine.memory import extract, store
 from engine.memory.context import build_context, load_memory
+from engine.memory.postchapter import after_chapter
 from engine.translator.ollama_client import OllamaClient, OllamaError
 from engine.translator.segmenter import DEFAULT_MAX_PARAGRAPHS, Segment, segment_chapter
 
@@ -165,7 +168,113 @@ async def _translate(args: argparse.Namespace, settings: Settings) -> int:
                         file=sys.stderr,
                     )
                     return 2
+                if ev.total:
+                    await _after_chapter(conn, client, args)
     return 0
+
+
+async def _after_chapter(conn, client: OllamaClient, args: argparse.Namespace) -> None:
+    """Suggest new names/terms once the chapter is fully translated."""
+    if args.no_extract:
+        return
+    print("Looking for new names and terms...", file=sys.stderr)
+    after = await after_chapter(conn, client, args.chapter_id, extract=not args.no_extract)
+    if after.extract:
+        _print_extract(after.extract, db.get_chapter(conn, args.chapter_id).project_id)
+
+
+def _print_extract(result: extract.ExtractResult, project_id: int) -> None:
+    if result.error:
+        print(f"Suggestions skipped: model reply unusable ({result.error})", file=sys.stderr)
+        return
+    print(
+        f"{len(result.candidates)} candidates, {len(result.stored)} new suggestion(s)"
+        + (f", {result.skipped_items} invalid item(s) ignored" if result.skipped_items else "")
+        + (f"; review with: engine suggestions {project_id}" if result.stored else ""),
+        file=sys.stderr,
+    )
+
+
+def cmd_extract(args: argparse.Namespace, settings: Settings) -> int:
+    async def run() -> int:
+        client = OllamaClient(
+            base_url=settings.ollama_url, model=settings.model, num_ctx=settings.num_ctx
+        )
+        await client.check()
+        with closing(db.connect(settings.resolved_db_path)) as conn:
+            ch = db.get_chapter(conn, args.chapter_id)
+            if ch is None:
+                return _die(f"chapter {args.chapter_id} not found")
+            result = await extract.extract_chapter(conn, client, ch.id)
+            _print_extract(result, ch.project_id)
+        return 0
+
+    try:
+        return asyncio.run(run())
+    except OllamaError as exc:
+        return _die(str(exc))
+
+
+def _parse_suggestion_id(value: str) -> tuple[str, int]:
+    m = re.fullmatch(r"([cg])(\d+)", value.strip().lower())
+    if not m:
+        raise argparse.ArgumentTypeError("expected an id like c12 (character) or g7 (glossary)")
+    return ("characters" if m.group(1) == "c" else "glossary"), int(m.group(2))
+
+
+def cmd_suggestions(args: argparse.Namespace, settings: Settings) -> int:
+    with closing(db.connect(settings.resolved_db_path)) as conn:
+        if db.get_project(conn, args.project_id) is None:
+            return _die(f"project {args.project_id} not found")
+        chars = store.list_entries(conn, "characters", args.project_id, "suggested")
+        terms = store.list_entries(conn, "glossary", args.project_id, "suggested")
+    if not chars and not terms:
+        print("No pending suggestions.")
+        return 0
+    for c in chars:
+        gender = {"male": "ذكر", "female": "أنثى"}.get(c.gender, "?")
+        print(f"c{c.id}\tcharacter\t{c.name_en} → {c.name_ar}\t({c.gender} / {gender})")
+    for t in terms:
+        print(f"g{t.id}\t{t.category}\t{t.term_en} → {t.term_ar}")
+    print(
+        "\nApprove: engine approve <id> [--ar ...] [--gender ...]   Reject: engine reject <id>",
+        file=sys.stderr,
+    )
+    return 0
+
+
+def _set_status(args: argparse.Namespace, settings: Settings, status: str) -> int:
+    kind, entry_id = args.id
+    changes: dict = {"status": status}
+    if status == "approved":
+        if args.ar:
+            changes["name_ar" if kind == "characters" else "term_ar"] = args.ar
+        if getattr(args, "gender", None):
+            if kind != "characters":
+                return _die("--gender applies to characters only")
+            changes["gender"] = args.gender
+    with closing(db.connect(settings.resolved_db_path)) as conn:
+        try:
+            entry = store.update(conn, kind, entry_id, **changes)
+        except KeyError as exc:
+            return _die(str(exc.args[0]))
+        except store.InvalidEntryError as exc:
+            return _die(str(exc))
+    label = (
+        f"{entry.name_en} → {entry.name_ar} ({entry.gender})"
+        if kind == "characters"
+        else f"{entry.term_en} → {entry.term_ar}"
+    )
+    print(f"{status}: {label}")
+    return 0
+
+
+def cmd_approve(args: argparse.Namespace, settings: Settings) -> int:
+    return _set_status(args, settings, "approved")
+
+
+def cmd_reject(args: argparse.Namespace, settings: Settings) -> int:
+    return _set_status(args, settings, "rejected")
 
 
 def cmd_translate(args: argparse.Namespace, settings: Settings) -> int:
@@ -398,7 +507,28 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--no-memory", action="store_true", help="don't inject novel memory")
     p.add_argument("--context-budget", type=_positive_int, help="memory token budget (default 800)")
+    p.add_argument(
+        "--no-extract", action="store_true", help="don't suggest new names/terms afterwards"
+    )
     p.set_defaults(func=cmd_translate)
+
+    p = sub.add_parser("extract", help="suggest new names/terms found in a chapter")
+    p.add_argument("chapter_id", type=int)
+    p.set_defaults(func=cmd_extract)
+
+    p = sub.add_parser("suggestions", help="list suggested characters/terms awaiting review")
+    p.add_argument("project_id", type=int)
+    p.set_defaults(func=cmd_suggestions)
+
+    p = sub.add_parser("approve", help="approve a suggestion (optionally correcting it)")
+    p.add_argument("id", type=_parse_suggestion_id, help="e.g. c12 or g7")
+    p.add_argument("--ar", help="corrected Arabic form")
+    p.add_argument("--gender", choices=("male", "female", "unknown"), help="characters only")
+    p.set_defaults(func=cmd_approve)
+
+    p = sub.add_parser("reject", help="reject a suggestion (it won't be suggested again)")
+    p.add_argument("id", type=_parse_suggestion_id, help="e.g. c12 or g7")
+    p.set_defaults(func=cmd_reject)
 
     p = sub.add_parser(
         "compare",
