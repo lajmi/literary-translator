@@ -53,6 +53,14 @@ def test_definite_article_forms(text):
 @pytest.mark.parametrize(
     ("text", "form"),
     [
+        # real cases from the gemma3:12b run (grammar, same word choice)
+        ("وأن تصبح مستيقظًا", "المستيقظ"),  # indefinite + tanween alef
+        ("أقرب مُستيقِظٍ", "المستيقظ"),
+        ("ستُنقَل إلى كابوسك الأول", "الكابوس الأول"),  # possessive in a construct
+        ("التحقق من سماتك", "السمة"),  # feminine plural + pronoun
+        ("قوة تعويذته", "التعويذة"),  # ة -> ت before a pronoun
+        ("تعويذة كابوس", "تعويذة الكابوس"),  # indefinite construct
+        ("مستيقظة", "المستيقظ"),  # feminine
         ("المستيقظون", "مستيقظ"),  # article + plural suffix on an indefinite form
         ("بالمستيقظين", "المستيقظ"),
         ("أخته", "أخت"),  # pronoun suffix
@@ -67,9 +75,12 @@ def test_suffixes_and_article(text, form):
     ("text", "form"),
     [
         ("سني", "صني"),  # different spelling
-        ("صنيع", "صني"),  # longer word, not an allowed suffix
-        ("تعويذة كابوس", "تعويذة الكابوس"),
-        ("كابوس", "الكابوس"),
+        ("سَني", "ساني"),  # real case: two spellings of Sunny in one chapter
+        ("صنيع", "صني"),  # longer word, not an allowed ending
+        ("الشرطي القديم", "الشرطي العجوز"),  # real case: "former" instead of "old"
+        ("شرطي المرور العجوز", "الشرطي العجوز"),  # real case: extra word in between
+        ("سحر الكابوس", "تعويذة الكابوس"),  # real case: other word for "Spell"
+        ("وجهتك", "الجانب"),  # real case: "direction" for Aspect
     ],
 )
 def test_wrong_forms_are_missing(text, form):
