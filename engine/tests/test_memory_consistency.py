@@ -162,7 +162,7 @@ def test_retry_fixes_one_and_flags_the_other(chapter):
     events = _run(conn, chapter_id, fake)
 
     # memory block injected into the batch request
-    assert "Sunny ← صني (ذكر" in fake.system_prompts[0]
+    assert "Sunny ← صني — ذكر. ✗ نظرت صني" in fake.system_prompts[0]
     assert "Nightmare Spell ← تعويذة الكابوس" in fake.system_prompts[0]
     # one batch + two single-segment retries, each with a reminder for its own term
     assert [r for r in fake.requests] == [

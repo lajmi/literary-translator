@@ -105,8 +105,8 @@ def test_find_matches_only_what_occurs():
 def test_block_content_and_gender_instruction():
     block = build_context(MEMORY, ["Sunny shrugged at Rain. The Awakened came."])
     t = block.text
-    assert "- Sunny ← صني (ذكر: استعمل معه صيغ المذكّر)" in t
-    assert "- Rain ← رين (أنثى: استعمل معها صيغ المؤنّث)" in t
+    assert "- Sunny ← صني — ذكر. ✗ نظرت صني / كانت صني متأثرةً ✓ نظر صني / كان صني متأثرًا" in t
+    assert "- Rain ← رين — أنثى. ✗ نظر رين / كان رين متأثرًا ✓ نظرت رين / كانت رين متأثرةً" in t
     assert "Sunless" not in t  # aliases only when they occur
     assert "- Awakened ← المستيقظ" in t
     assert "- shrugged ← هزّ كتفيه" in t
@@ -183,7 +183,7 @@ def test_load_memory_approved_only_and_isolated(conn):
     text_a = build_context(mem_a, ["Sunny and Nephis shrugged."]).text
     assert "صني" in text_a and "نيفيس" not in text_a and "سني" not in text_a
     text_b = build_context(load_memory(conn, b), ["Sunny shrugged."]).text
-    assert "Sunny ← سني (أنثى" in text_b and "قاعدة خاصة بـ ب" in text_b
+    assert "Sunny ← سني — أنثى." in text_b and "قاعدة خاصة بـ ب" in text_b
 
 
 def test_cli_context_prints_batch_block(tmp_path, capsys):
@@ -229,3 +229,9 @@ def test_longest_match_wins_for_overlapping_entries():
     m = find_matches(mem2, ["The old policeman and another policeman."])
     assert m.characters[0].forms == (("the old policeman", "الشرطي العجوز"),)
     assert m.terms[0].count == 1
+
+
+def test_unknown_gender_has_no_rule():
+    mem = Memory(characters=(Character(1, "Kai", "كاي"),))
+    line = build_context(mem, ["Kai waved."]).text.splitlines()[-1]
+    assert line == "- Kai ← كاي"

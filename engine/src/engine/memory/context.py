@@ -25,10 +25,19 @@ from engine.memory.store import Character, Phrase, Term
 DEFAULT_BUDGET = 800  # tokens
 CHARS_PER_TOKEN = 3  # rough estimate for mixed Arabic/English text
 
-_GENDER_AR = {
-    "male": "ذكر: استعمل معه صيغ المذكّر",
-    "female": "أنثى: استعمل معها صيغ المؤنّث",
-}
+
+def gender_note(gender: str, name_ar: str) -> str:
+    """Explicit gender rule with one corrected example, built from real mistakes of
+    gemma3:12b («نظرت ساني», «كانت سني … متأثرةً» for a male character)."""
+    if gender == "male":
+        return (
+            f"ذكر. ✗ نظرت {name_ar} / كانت {name_ar} متأثرةً ✓ نظر {name_ar} / كان {name_ar} متأثرًا"
+        )
+    if gender == "female":
+        return (
+            f"أنثى. ✗ نظر {name_ar} / كان {name_ar} متأثرًا ✓ نظرت {name_ar} / كانت {name_ar} متأثرةً"
+        )
+    return ""
 
 
 def estimate_tokens(text: str) -> int:
@@ -143,8 +152,9 @@ def find_matches(memory: Memory, texts: Sequence[str]) -> Matches:
 def _character_line(hit: CharacterHit) -> str:
     c = hit.character
     line = f"- {c.name_en} ← {c.name_ar}"
-    if c.gender in _GENDER_AR:
-        line += f" ({_GENDER_AR[c.gender]})"
+    note = gender_note(c.gender, c.name_ar)
+    if note:
+        line += f" — {note}"
     aliases = [f"{en} ← {ar}" for en, ar in hit.forms if en != c.name_en]
     if aliases:
         line += "؛ ويُسمّى أيضًا: " + "، ".join(aliases)
