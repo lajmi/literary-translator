@@ -121,8 +121,12 @@ class OllamaClient:
         if not wanted.intersection(names):
             raise self._model_missing()
 
-    def _payload(self, messages: list[Message], stream: bool) -> dict[str, Any]:
+    def _payload(
+        self, messages: list[Message], stream: bool, fmt: str | None = None
+    ) -> dict[str, Any]:
+        extra = {"format": fmt} if fmt else {}
         return {
+            **extra,
             "model": self.model,
             "messages": messages,
             "stream": stream,
@@ -134,12 +138,15 @@ class OllamaClient:
             },
         }
 
-    async def stream_chat(self, messages: list[Message]) -> AsyncIterator[ChatChunk]:
-        """Stream the assistant reply chunk by chunk (Ollama NDJSON stream)."""
+    async def stream_chat(
+        self, messages: list[Message], fmt: str | None = None
+    ) -> AsyncIterator[ChatChunk]:
+        """Stream the assistant reply chunk by chunk (Ollama NDJSON stream).
+        ``fmt="json"`` makes Ollama constrain the reply to valid JSON."""
         try:
             async with (
                 self._client() as client,
-                client.stream("POST", "/api/chat", json=self._payload(messages, True)) as resp,
+                client.stream("POST", "/api/chat", json=self._payload(messages, True, fmt)) as resp,
             ):
                 if resp.status_code == 404:
                     raise self._model_missing()
@@ -169,11 +176,12 @@ class OllamaClient:
         self,
         messages: list[Message],
         on_token: Callable[[str], None] | None = None,
+        fmt: str | None = None,
     ) -> ChatResult:
         """Run a chat request (streamed internally) and return the full reply + stats."""
         parts: list[str] = []
         result = ChatResult(text="")
-        async for chunk in self.stream_chat(messages):
+        async for chunk in self.stream_chat(messages, fmt):
             if chunk.content:
                 parts.append(chunk.content)
                 if on_token:

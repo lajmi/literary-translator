@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import re
 import shutil
 import sys
 import time
@@ -17,6 +18,10 @@ from pathlib import Path
 from engine import compare, db, ocr, pipeline
 from engine.config import Settings, SettingsError, settings_path
 from engine.fileio import ImageError, UnsupportedFileError, is_png, load_chapter
+from engine.memory import csvio, extract, store
+from engine.memory.context import build_context, load_memory
+from engine.memory.postchapter import after_chapter
+from engine.memory.summary import SummaryError, summarize_chapter
 from engine.translator.ollama_client import OllamaClient, OllamaError
 from engine.translator.segmenter import DEFAULT_MAX_PARAGRAPHS, Segment, segment_chapter
 
@@ -28,6 +33,7 @@ def _settings(args: argparse.Namespace) -> Settings:
         ollama_url=args.ollama_url or s.ollama_url,
         model=args.model or s.model,
         num_ctx=getattr(args, "num_ctx", None) or s.num_ctx,
+        context_budget=getattr(args, "context_budget", None) or s.context_budget,
         db_path=Path(args.db) if args.db else s.db_path,
     )
 
@@ -112,7 +118,13 @@ async def _translate(args: argparse.Namespace, settings: Settings) -> int:
         if db.get_chapter(conn, args.chapter_id) is None:
             return _die(f"chapter {args.chapter_id} not found")
         async for ev in pipeline.translate_chapter(
-            conn, client, args.chapter_id, retranslate=args.retranslate, batch_size=args.batch_size
+            conn,
+            client,
+            args.chapter_id,
+            retranslate=args.retranslate,
+            batch_size=args.batch_size,
+            use_memory=not args.no_memory,
+            context_budget=settings.context_budget,
         ):
             if ev.event == "start":
                 print(
@@ -128,6 +140,10 @@ async def _translate(args: argparse.Namespace, settings: Settings) -> int:
                 print(f"[#{ev.position} copied as-is: {ev.text!r}]", file=sys.stderr)
             elif ev.event == "failed":
                 print(f"\n[#{ev.position} FAILED: {ev.error}]", file=sys.stderr, flush=True)
+            elif ev.event == "segment" and (ev.warnings or ev.gender):
+                notes = [f"glossary warning: {', '.join(ev.warnings)}"] if ev.warnings else []
+                notes += [f"gender warning: {', '.join(ev.gender)}"] if ev.gender else []
+                print(f"\n[#{ev.position} {'; '.join(notes)}]", file=sys.stderr, flush=True)
             elif ev.event == "group":
                 note = " (paragraph-by-paragraph fallback)" if ev.fallback else ""
                 print(
@@ -140,6 +156,8 @@ async def _translate(args: argparse.Namespace, settings: Settings) -> int:
                 wall = time.perf_counter() - started
                 print(
                     f"Done: {ev.done}/{ev.total} segments, {ev.failed} failed, "
+                    f"{ev.glossary_warnings} with glossary warnings, "
+                    f"{ev.gender_warnings} with gender warnings ({ev.retries} retries), "
                     f"{ev.requests} requests, {ev.eval_tokens} tokens generated in "
                     f"{ev.seconds:.1f}s ({ev.tokens_per_second:.1f} tok/s); wall time {wall:.1f}s",
                     file=sys.stderr,
@@ -150,7 +168,357 @@ async def _translate(args: argparse.Namespace, settings: Settings) -> int:
                         file=sys.stderr,
                     )
                     return 2
+                if ev.total:
+                    await _after_chapter(conn, client, args)
     return 0
+
+
+async def _after_chapter(conn, client: OllamaClient, args: argparse.Namespace) -> None:
+    """Suggest new names/terms and summarise once the chapter is fully translated."""
+    if args.no_extract and args.no_summary:
+        return
+    print("Updating novel memory (suggestions, summary)...", file=sys.stderr)
+    after = await after_chapter(
+        conn,
+        client,
+        args.chapter_id,
+        extract=not args.no_extract,
+        summarize=not args.no_summary,
+    )
+    if after.extract:
+        _print_extract(after.extract, db.get_chapter(conn, args.chapter_id).project_id)
+    if after.summary:
+        print(f"Summary saved ({len(after.summary.summary_ar.split())} words).", file=sys.stderr)
+    for note in after.notes:
+        print(note, file=sys.stderr)
+
+
+def _print_extract(result: extract.ExtractResult, project_id: int) -> None:
+    if result.error:
+        print(f"Suggestions skipped: model reply unusable ({result.error})", file=sys.stderr)
+        return
+    print(
+        f"{len(result.candidates)} candidates, {len(result.stored)} new suggestion(s)"
+        + (f", {result.skipped_items} invalid item(s) ignored" if result.skipped_items else "")
+        + (f"; review with: engine suggestions {project_id}" if result.stored else ""),
+        file=sys.stderr,
+    )
+
+
+def cmd_summarize(args: argparse.Namespace, settings: Settings) -> int:
+    async def run() -> int:
+        client = OllamaClient(
+            base_url=settings.ollama_url, model=settings.model, num_ctx=settings.num_ctx
+        )
+        with closing(db.connect(settings.resolved_db_path)) as conn:
+            if db.get_chapter(conn, args.chapter_id) is None:
+                return _die(f"chapter {args.chapter_id} not found")
+            if args.show:
+                saved = store.get_summary(conn, args.chapter_id)
+                print(saved.summary_ar if saved else "(no summary yet)")
+                return 0
+            await client.check()
+            summary = await summarize_chapter(conn, client, args.chapter_id)
+        print(summary.summary_ar)
+        print(
+            f"({len(summary.summary_ar.split())} words, {summary.generated_by_model})",
+            file=sys.stderr,
+        )
+        return 0
+
+    try:
+        return asyncio.run(run())
+    except (OllamaError, SummaryError) as exc:
+        return _die(str(exc))
+
+
+def cmd_extract(args: argparse.Namespace, settings: Settings) -> int:
+    async def run() -> int:
+        client = OllamaClient(
+            base_url=settings.ollama_url, model=settings.model, num_ctx=settings.num_ctx
+        )
+        await client.check()
+        with closing(db.connect(settings.resolved_db_path)) as conn:
+            ch = db.get_chapter(conn, args.chapter_id)
+            if ch is None:
+                return _die(f"chapter {args.chapter_id} not found")
+            result = await extract.extract_chapter(conn, client, ch.id)
+            _print_extract(result, ch.project_id)
+        return 0
+
+    try:
+        return asyncio.run(run())
+    except OllamaError as exc:
+        return _die(str(exc))
+
+
+def _parse_suggestion_id(value: str) -> tuple[str, int]:
+    m = re.fullmatch(r"([cg])(\d+)", value.strip().lower())
+    if not m:
+        raise argparse.ArgumentTypeError("expected an id like c12 (character) or g7 (glossary)")
+    return ("characters" if m.group(1) == "c" else "glossary"), int(m.group(2))
+
+
+def cmd_suggestions(args: argparse.Namespace, settings: Settings) -> int:
+    with closing(db.connect(settings.resolved_db_path)) as conn:
+        if db.get_project(conn, args.project_id) is None:
+            return _die(f"project {args.project_id} not found")
+        chars = store.list_entries(conn, "characters", args.project_id, "suggested")
+        terms = store.list_entries(conn, "glossary", args.project_id, "suggested")
+    if not chars and not terms:
+        print("No pending suggestions.")
+        return 0
+    for c in chars:
+        gender = {"male": "ذكر", "female": "أنثى"}.get(c.gender, "?")
+        print(f"c{c.id}\tcharacter\t{c.name_en} → {c.name_ar}\t({c.gender} / {gender})")
+    for t in terms:
+        print(f"g{t.id}\t{t.category}\t{t.term_en} → {t.term_ar}")
+    print(
+        "\nApprove: engine approve <id> [--ar ...] [--gender ...]   Reject: engine reject <id>",
+        file=sys.stderr,
+    )
+    return 0
+
+
+def _set_status(args: argparse.Namespace, settings: Settings, status: str) -> int:
+    kind, entry_id = args.id
+    changes: dict = {"status": status}
+    if status == "approved":
+        if args.ar:
+            changes["name_ar" if kind == "characters" else "term_ar"] = args.ar
+        if getattr(args, "gender", None):
+            if kind != "characters":
+                return _die("--gender applies to characters only")
+            changes["gender"] = args.gender
+    with closing(db.connect(settings.resolved_db_path)) as conn:
+        try:
+            entry = store.update(conn, kind, entry_id, **changes)
+        except KeyError as exc:
+            return _die(str(exc.args[0]))
+        except store.InvalidEntryError as exc:
+            return _die(str(exc))
+    label = (
+        f"{entry.name_en} → {entry.name_ar} ({entry.gender})"
+        if kind == "characters"
+        else f"{entry.term_en} → {entry.term_ar}"
+    )
+    print(f"{status}: {label}")
+    return 0
+
+
+# --- memory management: glossary / characters / phrasebook / style ---------------
+
+# CLI flag -> entry field, per kind
+MEMORY_FLAGS: dict[str, dict[str, str]] = {
+    "characters": {
+        "en": "name_en", "ar": "name_ar", "gender": "gender", "alias": "aliases",
+        "description": "description", "notes": "notes", "status": "status",
+    },
+    "glossary": {
+        "en": "term_en", "ar": "term_ar", "category": "category", "alias": "aliases",
+        "case_sensitive": "case_sensitive", "notes": "notes", "status": "status",
+    },
+    "phrasebook": {"en": "phrase_en", "ar": "phrase_ar", "variant": "variants", "notes": "notes"},
+    "style": {"rule": "rule_ar", "position": "position"},
+}  # fmt: skip
+
+
+def _add_memory_field_args(p: argparse.ArgumentParser, kind: str) -> None:
+    if kind == "style":
+        p.add_argument("--rule", help="the rule, in Arabic")
+        p.add_argument("--position", type=_positive_int, help="1-based order")
+        return
+    p.add_argument("--en", help="English form (the matching key)")
+    p.add_argument("--ar", help="approved Arabic form")
+    p.add_argument("--notes")
+    if kind == "characters":
+        p.add_argument("--gender", choices=store.GENDERS)
+        p.add_argument("--alias", action="append", metavar="EN=AR", help="repeatable")
+        p.add_argument("--description", help="one line")
+    if kind == "glossary":
+        p.add_argument("--category", choices=store.CATEGORIES)
+        p.add_argument(
+            "--alias", action="append", metavar="AR", help="other accepted Arabic form, repeatable"
+        )
+        p.add_argument("--case-sensitive", action=argparse.BooleanOptionalAction, default=None)
+    if kind in ("characters", "glossary"):
+        p.add_argument("--status", choices=store.STATUSES)
+    if kind == "phrasebook":
+        p.add_argument("--variant", action="append", help="inflected form, repeatable")
+
+
+def _memory_fields(kind: str, args: argparse.Namespace) -> dict:
+    fields: dict = {}
+    for flag, name in MEMORY_FLAGS[kind].items():
+        value = getattr(args, flag, None)
+        if value is None:
+            continue
+        if name == "aliases":
+            value = csvio._parse_cell("aliases", "|".join(value), kind)
+        elif name == "variants":
+            value = tuple(value)
+        fields[name] = value
+    return fields
+
+
+def _memory_scope(args: argparse.Namespace, kind: str) -> int | None:
+    if getattr(args, "global_scope", False):
+        if args.project is not None:
+            raise store.InvalidEntryError("use either --project or --global, not both")
+        if kind not in store.GLOBAL_KINDS:
+            raise store.InvalidEntryError(f"{kind} entries always belong to a project")
+        return None
+    if args.project is None:
+        hint = " (or --global)" if kind in store.GLOBAL_KINDS else ""
+        raise store.InvalidEntryError(f"give --project N{hint}")
+    return args.project
+
+
+def _format_entry(e: store.Entry) -> str:
+    scope = "global" if e.project_id is None else f"project {e.project_id}"
+    if isinstance(e, store.Character):
+        aliases = ", ".join(f"{a.en}={a.ar}" for a in e.aliases)
+        extra = f"\taliases: {aliases}" if aliases else ""
+        return f"{e.id}\t{e.status}\t{e.name_en} → {e.name_ar}\t{e.gender}{extra}"
+    if isinstance(e, store.Term):
+        cs = "\tcase-sensitive" if e.case_sensitive else ""
+        also = f"\talso: {', '.join(e.aliases)}" if e.aliases else ""
+        return f"{e.id}\t{e.status}\t{e.category}\t{e.term_en} → {e.term_ar}{also}{cs}"
+    if isinstance(e, store.Phrase):
+        variants = f"\t({', '.join(e.variants)})" if e.variants else ""
+        return f"{e.id}\t{scope}\t{e.phrase_en} → {e.phrase_ar}{variants}"
+    return f"{e.id}\t{scope}\t{e.position}. {e.rule_ar}"
+
+
+def cmd_memory(args: argparse.Namespace, settings: Settings) -> int:
+    kind, action = args.kind, args.action
+    try:
+        with closing(db.connect(settings.resolved_db_path)) as conn:
+            if action in ("list", "add", "export", "import"):
+                scope = _memory_scope(args, kind)
+                if scope is not None and db.get_project(conn, scope) is None:
+                    return _die(f"project {scope} not found")
+            if action == "list":
+                if getattr(args, "effective", False) and scope is not None:
+                    entries = (
+                        store.effective_phrasebook(conn, scope)
+                        if kind == "phrasebook"
+                        else store.effective_style_rules(conn, scope)
+                    )
+                else:
+                    entries = store.list_entries(conn, kind, scope, getattr(args, "status", None))
+                for e in entries:
+                    print(_format_entry(e))
+                if not entries:
+                    print("(none)", file=sys.stderr)
+            elif action == "add":
+                entry = store.add(conn, store.from_dict(kind, scope, _memory_fields(kind, args)))
+                print(f"added {_format_entry(entry)}")
+            elif action == "edit":
+                fields = _memory_fields(kind, args)
+                if not fields:
+                    return _die("nothing to change")
+                entry = store.update(conn, kind, args.id, **fields)
+                print(f"updated {_format_entry(entry)}")
+            elif action == "delete":
+                store.delete(conn, kind, args.id)
+                print(f"deleted {kind} entry {args.id}")
+            elif action == "export":
+                n = csvio.export_csv(conn, kind, scope, Path(args.file))
+                print(f"exported {n} {kind} entries to {Path(args.file).resolve()}")
+            elif action == "import":
+                r = csvio.import_csv(conn, kind, scope, Path(args.file))
+                print(f"imported {kind}: {r.added} added, {r.updated} updated")
+    except csvio.CsvImportError as exc:
+        return _die("import cancelled, nothing changed:\n  " + "\n  ".join(exc.errors))
+    except store.InvalidEntryError as exc:
+        return _die(str(exc))
+    except KeyError as exc:
+        return _die(str(exc.args[0]))
+    except FileNotFoundError as exc:
+        return _die(f"file not found: {exc.filename}")
+    return 0
+
+
+def _scoped(actions, kind: str, name: str, help_: str) -> argparse.ArgumentParser:
+    """Sub-command taking -p/--project (and --global for phrasebook/style)."""
+    ap = actions.add_parser(name, help=help_)
+    ap.add_argument("-p", "--project", type=int, help="project id")
+    if kind in store.GLOBAL_KINDS:
+        ap.add_argument(
+            "--global",
+            dest="global_scope",
+            action="store_true",
+            help="the global scope shared by all novels",
+        )
+    return ap
+
+
+def _add_memory_parsers(sub) -> None:
+    helps = {
+        "characters": "characters of a novel (names, aliases, gender)",
+        "glossary": "terms, places, titles and items of a novel",
+        "phrasebook": "recurring expressions; global or per novel",
+        "style": "ordered style rules; global or per novel",
+    }
+    for kind in store.KINDS:
+        kp = sub.add_parser(kind, help=helps[kind])
+        actions = kp.add_subparsers(dest="action", required=True)
+
+        ap = _scoped(actions, kind, "list", "list entries")
+        if kind in ("characters", "glossary"):
+            ap.add_argument("--status", choices=store.STATUSES)
+        else:
+            ap.add_argument("--effective", action="store_true", help="global + project merged")
+        ap = _scoped(actions, kind, "add", "add an entry")
+        _add_memory_field_args(ap, kind)
+        ap = actions.add_parser("edit", help="change fields of an entry")
+        ap.add_argument("id", type=int)
+        _add_memory_field_args(ap, kind)
+        ap = actions.add_parser("delete", help="delete an entry")
+        ap.add_argument("id", type=int)
+        ap = _scoped(actions, kind, "export", "write entries to a CSV file (UTF-8, header row)")
+        ap.add_argument("file")
+        ap = _scoped(actions, kind, "import", "add/update entries from a CSV file (all-or-nothing)")
+        ap.add_argument("file")
+        kp.set_defaults(func=cmd_memory, kind=kind)
+
+
+SEED_DIR = Path(__file__).resolve().parents[2] / "seeds"  # engine/seeds in a checkout
+SEED_FILES = {"style": "style_rules.csv", "phrasebook": "phrasebook.csv"}
+
+
+def cmd_seed(args: argparse.Namespace, settings: Settings) -> int:
+    """Load global style rules and phrasebook from the seeds directory."""
+    seed_dir = Path(args.dir) if args.dir else SEED_DIR
+    with closing(db.connect(settings.resolved_db_path)) as conn:
+        for kind, name in SEED_FILES.items():
+            path = seed_dir / name
+            if not path.is_file():
+                print(f"{kind}: {path} not found, skipped", file=sys.stderr)
+                continue
+            existing = store.list_entries(conn, kind, None)
+            if existing and not args.force:
+                print(
+                    f"{kind}: {len(existing)} global entries already present, skipped "
+                    "(use --force to import anyway)",
+                    file=sys.stderr,
+                )
+                continue
+            try:
+                r = csvio.import_csv(conn, kind, None, path)
+            except csvio.CsvImportError as exc:
+                return _die(f"{path}: nothing imported:\n  " + "\n  ".join(exc.errors))
+            print(f"{kind}: {r.added} added, {r.updated} updated from {path.name}")
+    return 0
+
+
+def cmd_approve(args: argparse.Namespace, settings: Settings) -> int:
+    return _set_status(args, settings, "approved")
+
+
+def cmd_reject(args: argparse.Namespace, settings: Settings) -> int:
+    return _set_status(args, settings, "rejected")
 
 
 def cmd_translate(args: argparse.Namespace, settings: Settings) -> int:
@@ -166,6 +534,10 @@ async def _compare(args: argparse.Namespace, settings: Settings) -> int:
         if ch is None:
             return _die(f"chapter {args.chapter_id} not found")
         rows = [r for r in db.list_segments(conn, ch.id) if r.position >= args.start]
+        memory = None
+        if not args.no_memory:
+            prev = db.previous_chapter(conn, ch.id)
+            memory = load_memory(conn, ch.project_id, prev.id if prev else None)
     if args.limit:
         rows = rows[: args.limit]
     if not rows:
@@ -191,7 +563,23 @@ async def _compare(args: argparse.Namespace, settings: Settings) -> int:
         elif ev.event == "failed":
             print(f"[{run.label}] #{ev.position} failed: {ev.error}", file=sys.stderr)
 
-    runs = await compare.run_comparison(segments, models, args.batch_size, client_for, on_event)
+    runs = await compare.run_comparison(
+        segments,
+        models,
+        args.batch_size,
+        client_for,
+        on_event,
+        memory=memory,
+        context_budget=settings.context_budget,
+    )
+    memory_note = (
+        f"{len(memory.characters)} characters, {len(memory.terms)} terms, "
+        f"{len(memory.phrases)} phrases, {len(memory.style_rules)} style rules, "
+        f"previous summary {'yes' if memory.previous_summary else 'no'}, "
+        f"budget {settings.context_budget} tokens"
+        if memory
+        else ""
+    )
     sample = client_for(models[0])
     report = compare.render_markdown(
         compare.Comparison(
@@ -201,6 +589,7 @@ async def _compare(args: argparse.Namespace, settings: Settings) -> int:
             runs=runs,
             num_ctx=sample.num_ctx,
             temperature=sample.temperature,
+            memory_note=memory_note,
         )
     )
     out = Path(args.out or f"compare-ch{ch.id}-{datetime.now():%Y%m%d-%H%M%S}.md")
@@ -247,6 +636,33 @@ def _wrap(text: str, width: int) -> list[str]:
     return lines or [""]
 
 
+def cmd_context(args: argparse.Namespace, settings: Settings) -> int:
+    """Print exactly what memory would be injected for one batch of a chapter."""
+    with closing(db.connect(settings.resolved_db_path)) as conn:
+        ch = db.get_chapter(conn, args.chapter_id)
+        if ch is None:
+            return _die(f"chapter {args.chapter_id} not found")
+        rows = db.list_segments(conn, ch.id)
+        prev = db.previous_chapter(conn, ch.id)
+        memory = load_memory(conn, ch.project_id, prev.id if prev else None)
+    segments = [Segment(r.position, r.source_text, r.kind) for r in rows]  # type: ignore[arg-type]
+    batches = pipeline.plan_batches(segments, batch_size=args.batch_size)
+    if not 1 <= args.batch <= len(batches):
+        return _die(f"batch must be between 1 and {len(batches)}")
+    batch = batches[args.batch - 1]
+    block = build_context(memory, [s.text for s in batch], settings.context_budget)
+    print(
+        f"Chapter {ch.id}, batch {args.batch}/{len(batches)}: segments "
+        f"#{batch[0].index}-#{batch[-1].index}; ~{block.tokens} tokens "
+        f"(budget {settings.context_budget})"
+        + (f"; dropped: {', '.join(block.dropped)}" if block.dropped else "")
+        + ("; OVER BUDGET (characters/style rules are never dropped)" if block.over_budget else ""),
+        file=sys.stderr,
+    )
+    print(block.text or "(nothing to inject)")
+    return 0
+
+
 def cmd_show(args: argparse.Namespace, settings: Settings) -> int:
     with closing(db.connect(settings.resolved_db_path)) as conn:
         ch = db.get_chapter(conn, args.chapter_id)
@@ -256,6 +672,12 @@ def cmd_show(args: argparse.Namespace, settings: Settings) -> int:
     total = args.width or shutil.get_terminal_size((120, 24)).columns
     col = max(20, (total - 3) // 2)
     print(f"Chapter {ch.id}: {ch.title}")
+    flagged = [s for s in segs if s.glossary_warning]
+    if flagged:
+        print(f"{len(flagged)} segment(s) with glossary warnings")
+    gendered = [s for s in segs if s.gender_warning]
+    if gendered:
+        print(f"{len(gendered)} segment(s) with gender warnings")
     print("=" * (col * 2 + 3))
     for s in segs:
         ar = s.final_text or s.machine_text or (f"[failed: {s.error}]" if s.error else "—")
@@ -265,6 +687,10 @@ def cmd_show(args: argparse.Namespace, settings: Settings) -> int:
             en = left[i] if i < len(left) else ""
             a = right[i] if i < len(right) else ""
             print(f"{en}{' ' * (col - _display_width(en))} │ {a}")
+        if s.glossary_warning:
+            print(f"⚠ missing: {', '.join(s.glossary_warning)}")
+        if s.gender_warning:
+            print(f"⚠ gender: {', '.join(s.gender_warning)}")
         print("-" * (col * 2 + 3))
     return 0
 
@@ -328,7 +754,38 @@ def build_parser() -> argparse.ArgumentParser:
         type=_positive_int,
         help="model context window in tokens (default: settings file, else 8192)",
     )
+    p.add_argument("--no-memory", action="store_true", help="don't inject novel memory")
+    p.add_argument("--context-budget", type=_positive_int, help="memory token budget (default 800)")
+    p.add_argument(
+        "--no-extract", action="store_true", help="don't suggest new names/terms afterwards"
+    )
+    p.add_argument(
+        "--no-summary", action="store_true", help="don't summarise the chapter afterwards"
+    )
     p.set_defaults(func=cmd_translate)
+
+    p = sub.add_parser("summarize", help="write the short Arabic summary of a chapter")
+    p.add_argument("chapter_id", type=int)
+    p.add_argument("--show", action="store_true", help="print the saved summary only")
+    p.set_defaults(func=cmd_summarize)
+
+    p = sub.add_parser("extract", help="suggest new names/terms found in a chapter")
+    p.add_argument("chapter_id", type=int)
+    p.set_defaults(func=cmd_extract)
+
+    p = sub.add_parser("suggestions", help="list suggested characters/terms awaiting review")
+    p.add_argument("project_id", type=int)
+    p.set_defaults(func=cmd_suggestions)
+
+    p = sub.add_parser("approve", help="approve a suggestion (optionally correcting it)")
+    p.add_argument("id", type=_parse_suggestion_id, help="e.g. c12 or g7")
+    p.add_argument("--ar", help="corrected Arabic form")
+    p.add_argument("--gender", choices=("male", "female", "unknown"), help="characters only")
+    p.set_defaults(func=cmd_approve)
+
+    p = sub.add_parser("reject", help="reject a suggestion (it won't be suggested again)")
+    p.add_argument("id", type=_parse_suggestion_id, help="e.g. c12 or g7")
+    p.set_defaults(func=cmd_reject)
 
     p = sub.add_parser(
         "compare",
@@ -355,12 +812,33 @@ def build_parser() -> argparse.ArgumentParser:
         type=_positive_int,
         help="model context window in tokens (default: settings file, else 8192)",
     )
+    p.add_argument("--no-memory", action="store_true", help="don't inject novel memory")
+    p.add_argument("--context-budget", type=_positive_int, help="memory token budget (default 800)")
     p.set_defaults(func=cmd_compare)
+
+    p = sub.add_parser("context", help="print the novel memory injected for one batch (debug)")
+    p.add_argument("chapter_id", type=int)
+    p.add_argument("--batch", type=_positive_int, default=1, help="batch number (default 1)")
+    p.add_argument(
+        "--batch-size",
+        type=_positive_int,
+        default=DEFAULT_MAX_PARAGRAPHS,
+        help=f"paragraphs per request, as for translate (default {DEFAULT_MAX_PARAGRAPHS})",
+    )
+    p.add_argument("--context-budget", type=_positive_int, help="token budget (default 800)")
+    p.set_defaults(func=cmd_context)
 
     p = sub.add_parser("show", help="print a chapter EN / AR side by side")
     p.add_argument("chapter_id", type=int)
     p.add_argument("--width", type=int, help="total width in columns")
     p.set_defaults(func=cmd_show)
+
+    _add_memory_parsers(sub)
+
+    p = sub.add_parser("seed", help="load global style rules and phrasebook from engine/seeds")
+    p.add_argument("--dir", help="seed directory (default: engine/seeds)")
+    p.add_argument("--force", action="store_true", help="import even if entries exist")
+    p.set_defaults(func=cmd_seed)
 
     p = sub.add_parser("settings", help="show the settings file location and effective values")
     p.set_defaults(func=cmd_settings)

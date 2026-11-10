@@ -13,8 +13,10 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from engine import db, ocr, pipeline
+from engine.api_memory import register_memory_routes
 from engine.config import Settings
 from engine.fileio import ImageError, UnsupportedFileError, is_png, load_chapter
+from engine.memory.postchapter import after_chapter
 from engine.translator.ollama_client import (
     ModelNotFoundError,
     OllamaClient,
@@ -48,6 +50,9 @@ class SegmentOut(BaseModel):
     machine_text: str | None
     final_text: str | None
     status: str
+    error: str | None = None
+    glossary_warning: list[str] | None = None  # approved names/terms missing in machine_text
+    gender_warning: list[str] | None = None  # characters with a wrong-gender form
 
 
 class ChapterOut(BaseModel):
@@ -147,8 +152,12 @@ def create_app(
         )
 
     @app.post("/chapters/{chapter_id}/translate")
-    async def translate(chapter_id: int, retranslate: bool = False) -> StreamingResponse:
-        """Stream NDJSON ``Progress`` events (start, token, group, done | error)."""
+    async def translate(
+        chapter_id: int, retranslate: bool = False, extract: bool = True, summarize: bool = True
+    ) -> StreamingResponse:
+        """Stream NDJSON ``Progress`` events (start, token, group, done | error). Once
+        the chapter is complete, a final "memory" event reports new suggestions and
+        whether a summary was written (disable with extract=false / summarize=false)."""
         with open_db() as conn:
             if db.get_chapter(conn, chapter_id) is None:
                 raise HTTPException(404, f"chapter {chapter_id} not found")
@@ -162,9 +171,28 @@ def create_app(
             with open_db() as conn:
                 try:
                     async for ev in pipeline.translate_chapter(
-                        conn, client, chapter_id, retranslate=retranslate
+                        conn,
+                        client,
+                        chapter_id,
+                        retranslate=retranslate,
+                        context_budget=settings.context_budget,
                     ):
                         yield json.dumps(ev.to_dict(), ensure_ascii=False) + "\n"
+                    if extract or summarize:
+                        after = await after_chapter(
+                            conn, client, chapter_id, extract=extract, summarize=summarize
+                        )
+                        if after.ran:
+                            notes = list(after.notes)
+                            if after.extract and after.extract.error:
+                                notes.append(f"suggestions skipped: {after.extract.error}")
+                            event = {
+                                "event": "memory",
+                                "suggestions": after.extract.stored if after.extract else [],
+                                "summary": after.summary is not None,
+                                "notes": notes,
+                            }
+                            yield json.dumps(event, ensure_ascii=False) + "\n"
                 except Exception as exc:  # report to the client; stream already started
                     yield (
                         json.dumps({"event": "error", "detail": str(exc)}, ensure_ascii=False)
@@ -173,4 +201,5 @@ def create_app(
 
         return StreamingResponse(events(), media_type="application/x-ndjson")
 
+    register_memory_routes(app, open_db, ollama, settings)
     return app

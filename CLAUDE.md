@@ -32,7 +32,12 @@ app/  (Tauri 2 + React + TS)  ──HTTP 127.0.0.1:8765──▶  engine/ (Pytho
 | `ocr.py` | PNG → text with the local vision model (`vision_model`, default gemma3:12b). Tall images are tiled, transcribed per tile and merged (details below) |
 | `cli.py` | `engine` console script (argparse) |
 | `api.py` | FastAPI `create_app()` factory |
-| `memory/` | placeholder for translation memory (later phase) |
+| `memory/store.py` | per-novel memory storage: characters, glossary, phrasebook, style rules, chapter summaries (see "Novel memory") |
+| `memory/matching.py`, `memory/context.py` | find entries in a batch's English source; build the compact Arabic context block under a token budget |
+| `memory/consistency.py` | check approved Arabic forms in the output (Arabic prefixes/suffixes tolerated) |
+| `memory/gender.py` | heuristic gender-agreement check in narration (word before a character's name) |
+| `memory/extract.py`, `memory/summary.py`, `memory/postchapter.py` | suggestions of new names/terms, chapter summaries, run after a chapter completes |
+| `memory/csvio.py`, `api_memory.py` | CSV import/export; REST endpoints for the memory |
 
 Segment kinds: `heading`, `dialogue`, `narration`.
 Segment statuses: `pending → machine_draft → edited → approved`, plus `failed`
@@ -67,6 +72,60 @@ Image import (`ocr.py`), PNG only (JPEG/WebP: convert first; no Pillow):
 To change the schema, **append** a migration to `db.MIGRATIONS`. Never edit an
 existing one.
 
+## Novel memory (Phase 3)
+
+Goal: consistent names, terms, gender and expressions across hundreds of chapters,
+with strict isolation between novels and a small context (8B–12B models, 4–8K ctx).
+
+- **Scope.** Characters and glossary belong to one project. Phrasebook and style rules
+  are global (`project_id NULL`) or per project; a project phrase overrides a global one
+  with the same English phrase. Every query filters by project id, and API URLs only
+  reach entries of their own project (`/projects/{id}/memory/...`) or the global scope
+  (`/memory/global/...`).
+- **Status.** `approved` entries are injected and checked. `suggested` entries are the
+  extractor's proposals and are never auto-approved. `rejected` entries are kept so
+  they are not proposed again.
+- **Matching** (English source): whole words, flexible spaces, plural and possessive
+  forms (`Sunny's`, `Awakeneds`). Glossary terms are case-insensitive unless
+  `case_sensitive`. Characters have no flag: capitalised names and aliases match
+  case-sensitively (`Sunny` ≠ "sunny day", `Rain` ≠ "the rain"), lower-case aliases
+  (`the old policeman`) don't. Phrasebook entries match their listed `variants`.
+- **Context block** per batch (`memory/context.py`, default 800 tokens,
+  `context_budget`): characters found (with a gender instruction and the aliases
+  found), terms, phrasebook hits, style rules, and the previous chapter's summary.
+  When over budget, items are dropped in this order: summary, then phrases, then the
+  least frequent terms. Characters and style rules are never dropped.
+  `engine context <chapter> --batch N` prints the block exactly.
+- **Consistency check** after each batch: every approved name/alias/term found in a
+  segment's source must appear in its approved Arabic form. The check is about word
+  choice, not grammar. It allows prefixes و ف ب ك ل (and ل+ال → لل), the article or
+  none, plural/feminine endings (ة → ات/ت), pronoun suffixes, tanween alef and
+  diacritics. Different words never pass (الشرطي القديم ≠ الشرطي العجوز). A match inside
+  a longer entry's match is ignored ("Spell" in "Nightmare Spell"). If a form is
+  missing, that segment is retried once with a reminder; the version missing fewer
+  forms is kept and the rest is stored in `segments.glossary_warning` (shown in
+  events, `engine show`, compare reports and the API). Glossary entries may list
+  `aliases`: other accepted Arabic forms such as broken plurals (كابوس → كوابيس).
+- **Gender check** (`memory/gender.py`): runs on narration segments only, with «…»
+  removed. It looks at the word directly before a character's Arabic name or alias.
+  For a male character, a feminine form is an error: كانت/بدأت/أصبحت/ظلت/صارت/باتت, or
+  a verb in ـت (also with an object pronoun, «أعطته ساني»). Nouns such as صوت/أخت,
+  plurals in ـات and masculine verbs whose root ends in ت (التفت) are excluded. For a
+  female character, a masculine auxiliary or common narrative verb is an error. A hit
+  shares the segment's single retry with the name/term check; what remains goes to
+  `segments.gender_warning`. Character lines in the context block carry the rule with
+  a corrected example (✗ نظرت ساني ✓ نظر ساني). A phrasebook note "adapt gender to
+  subject" makes the block say the Arabic is masculine and must agree with the subject.
+- **After a chapter completes**, `translate` asks the model once (JSON mode) to type
+  and render new capitalised names/terms as suggestions, and writes a ≤120-word Arabic
+  summary used as context for the next chapter (`--no-extract`, `--no-summary`).
+- **Seeds.** `engine/seeds/style_rules.csv` (global style rules) and
+  `engine/seeds/phrasebook.csv` are loaded with `engine seed`, which never overwrites
+  an existing global scope without `--force`.
+
+Schema changes for the memory are migration 3. It only ALTERs and CREATEs; allowed
+values are enforced by triggers.
+
 ## Running
 
 Prerequisites: Ollama running, with `ollama pull gemma3:12b` (and `bge-m3` for later phases).
@@ -92,6 +151,15 @@ uv run engine show 1                        # EN │ AR side by side
 uv run engine compare 1 --models qwen3:8b gemma3:12b --batch-size 12 1 3 [--num-ctx 4096] [--start 0 --limit 20] [--out report.md]
                                             # Markdown report; DB untouched
 uv run engine projects                      # list projects/chapters
+uv run engine seed                          # load global style rules / phrasebook (once)
+uv run engine context 1 --batch 2           # memory block a batch would get
+uv run engine suggestions 1                 # review new names/terms of project 1
+uv run engine approve c12 [--ar "..."] [--gender male]   /  engine reject g7
+uv run engine summarize 1 [--show]
+uv run engine glossary list|add|edit|delete|export|import -p 1 ...
+uv run engine characters ... -p 1           # --alias "the old policeman=الشرطي العجوز"
+uv run engine phrasebook ... --global | -p 1   (--effective to see the merge)
+uv run engine style ... --global | -p 1
 uv run engine serve --port 8765             # HTTP API on 127.0.0.1
 ```
 

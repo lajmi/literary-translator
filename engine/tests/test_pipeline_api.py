@@ -67,7 +67,7 @@ def test_api_flow(tmp_path, transport):
         r = c.post(f"/chapters/{chapter['id']}/translate")
         assert r.headers["content-type"].startswith("application/x-ndjson")
         events = [json.loads(line) for line in r.text.splitlines()]
-        assert events[-1]["event"] == "done"
+        assert [e["event"] for e in events][-2:] == ["done", "memory"]
 
         detail = c.get(f"/chapters/{chapter['id']}").json()
         assert [s["status"] for s in detail["segments"]] == ["machine_draft"] * 3

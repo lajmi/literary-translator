@@ -7,8 +7,9 @@ stored in ``PRAGMA user_version``. To change the schema, append a new string to
 
 from __future__ import annotations
 
+import json
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -111,6 +112,78 @@ MIGRATIONS: list[str] = [
     ALTER TABLE segments_new RENAME TO segments;
     CREATE INDEX idx_segments_chapter ON segments(chapter_id, position);
     """,
+    # 3 — per-novel memory (Phase 3). ALTER/CREATE only, no table rebuilds.
+    # Allowed values are enforced with triggers (CHECK can't be added in place).
+    """
+    ALTER TABLE characters RENAME COLUMN name TO name_en;
+    ALTER TABLE characters RENAME COLUMN arabic_name TO name_ar;
+    ALTER TABLE characters ADD COLUMN aliases TEXT NOT NULL DEFAULT '[]';
+    ALTER TABLE characters ADD COLUMN description TEXT NOT NULL DEFAULT '';
+    ALTER TABLE characters ADD COLUMN first_chapter_id INTEGER
+        REFERENCES chapters(id) ON DELETE SET NULL;
+    ALTER TABLE characters ADD COLUMN status TEXT NOT NULL DEFAULT 'approved';
+    UPDATE characters SET gender = 'unknown' WHERE gender NOT IN ('male', 'female', 'unknown');
+
+    ALTER TABLE glossary RENAME COLUMN source_term TO term_en;
+    ALTER TABLE glossary RENAME COLUMN target_term TO term_ar;
+    ALTER TABLE glossary RENAME COLUMN note TO notes;
+    ALTER TABLE glossary ADD COLUMN category TEXT NOT NULL DEFAULT 'other';
+    ALTER TABLE glossary ADD COLUMN case_sensitive INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE glossary ADD COLUMN status TEXT NOT NULL DEFAULT 'approved';
+
+    CREATE TABLE phrasebook (
+        id          INTEGER PRIMARY KEY,
+        project_id  INTEGER REFERENCES projects(id) ON DELETE CASCADE,  -- NULL = global
+        phrase_en   TEXT NOT NULL,
+        phrase_ar   TEXT NOT NULL,
+        variants    TEXT NOT NULL DEFAULT '[]',  -- JSON list of inflected forms
+        notes       TEXT NOT NULL DEFAULT ''
+    );
+    CREATE UNIQUE INDEX uq_phrasebook
+        ON phrasebook (COALESCE(project_id, 0), phrase_en COLLATE NOCASE);
+
+    CREATE TABLE style_rules (
+        id          INTEGER PRIMARY KEY,
+        project_id  INTEGER REFERENCES projects(id) ON DELETE CASCADE,  -- NULL = global
+        position    INTEGER NOT NULL,
+        rule_ar     TEXT NOT NULL
+    );
+    CREATE INDEX idx_style_rules_scope ON style_rules (project_id, position);
+
+    CREATE TABLE chapter_summaries (
+        chapter_id          INTEGER PRIMARY KEY REFERENCES chapters(id) ON DELETE CASCADE,
+        summary_ar          TEXT NOT NULL,
+        generated_by_model  TEXT NOT NULL,
+        created_at          TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    -- JSON list of approved English names/terms missing from the translation; NULL = none
+    ALTER TABLE segments ADD COLUMN glossary_warning TEXT;
+
+    CREATE TRIGGER characters_valid_insert BEFORE INSERT ON characters
+    WHEN NEW.gender NOT IN ('male', 'female', 'unknown')
+      OR NEW.status NOT IN ('approved', 'suggested', 'rejected')
+    BEGIN SELECT RAISE(ABORT, 'invalid character gender or status'); END;
+    CREATE TRIGGER characters_valid_update BEFORE UPDATE ON characters
+    WHEN NEW.gender NOT IN ('male', 'female', 'unknown')
+      OR NEW.status NOT IN ('approved', 'suggested', 'rejected')
+    BEGIN SELECT RAISE(ABORT, 'invalid character gender or status'); END;
+    CREATE TRIGGER glossary_valid_insert BEFORE INSERT ON glossary
+    WHEN NEW.category NOT IN ('place', 'term', 'title', 'item', 'other')
+      OR NEW.status NOT IN ('approved', 'suggested', 'rejected')
+    BEGIN SELECT RAISE(ABORT, 'invalid glossary category or status'); END;
+    CREATE TRIGGER glossary_valid_update BEFORE UPDATE ON glossary
+    WHEN NEW.category NOT IN ('place', 'term', 'title', 'item', 'other')
+      OR NEW.status NOT IN ('approved', 'suggested', 'rejected')
+    BEGIN SELECT RAISE(ABORT, 'invalid glossary category or status'); END;
+    """,
+    # 4 — glossary aliases (extra accepted Arabic forms, e.g. broken plurals) and
+    # per-segment gender warnings.
+    """
+    ALTER TABLE glossary ADD COLUMN aliases TEXT NOT NULL DEFAULT '[]';
+    -- JSON list of English character names with a wrong-gender form; NULL = none
+    ALTER TABLE segments ADD COLUMN gender_warning TEXT;
+    """,
 ]
 
 
@@ -140,6 +213,8 @@ class Segment:
     final_text: str | None
     status: Status
     error: str | None = None
+    glossary_warning: list[str] | None = None  # approved names/terms missing in output
+    gender_warning: list[str] | None = None  # characters with a wrong-gender form
 
 
 @dataclass(frozen=True)
@@ -248,6 +323,17 @@ def get_chapter(conn: sqlite3.Connection, chapter_id: int) -> Chapter | None:
     return Chapter(**row) if row else None
 
 
+def previous_chapter(conn: sqlite3.Connection, chapter_id: int) -> Chapter | None:
+    """The chapter just before ``chapter_id`` in the same project, if any."""
+    row = conn.execute(
+        "SELECT p.id, p.project_id, p.position, p.title FROM chapters c "
+        "JOIN chapters p ON p.project_id = c.project_id AND p.position < c.position "
+        "WHERE c.id = ? ORDER BY p.position DESC LIMIT 1",
+        (chapter_id,),
+    ).fetchone()
+    return Chapter(**row) if row else None
+
+
 def list_chapters(conn: sqlite3.Connection, project_id: int) -> list[Chapter]:
     rows = conn.execute(
         "SELECT id, project_id, position, title FROM chapters WHERE project_id = ? "
@@ -258,8 +344,16 @@ def list_chapters(conn: sqlite3.Connection, project_id: int) -> list[Chapter]:
 
 
 _SEGMENT_COLS = (
-    "id, chapter_id, position, kind, source_text, machine_text, final_text, status, error"
+    "id, chapter_id, position, kind, source_text, machine_text, final_text, status, error, "
+    "glossary_warning, gender_warning"
 )
+
+
+def _segment(row: sqlite3.Row) -> Segment:
+    data = dict(row)
+    for key in ("glossary_warning", "gender_warning"):  # JSON lists stored as text
+        data[key] = json.loads(data[key]) if data[key] else None
+    return Segment(**data)
 
 
 def list_segments(
@@ -275,27 +369,39 @@ def list_segments(
         sql += f" AND status IN ({', '.join('?' * len(wanted))})"
         params += wanted
     rows = conn.execute(sql + " ORDER BY position", params).fetchall()
-    return [Segment(**r) for r in rows]
+    return [_segment(r) for r in rows]
 
 
 def get_segment(conn: sqlite3.Connection, segment_id: int) -> Segment | None:
     row = conn.execute(
         f"SELECT {_SEGMENT_COLS} FROM segments WHERE id = ?", (segment_id,)
     ).fetchone()
-    return Segment(**row) if row else None
+    return _segment(row) if row else None
 
 
-def save_machine_text(conn: sqlite3.Connection, segment_id: int, text: str) -> None:
-    """Store a machine draft (committed immediately) and clear any error.
-    Segments already edited/approved by a human keep their status, so
-    re-translation never silently overrides human work."""
+def save_machine_text(
+    conn: sqlite3.Connection,
+    segment_id: int,
+    text: str,
+    glossary_warning: Sequence[str] | None = None,
+    gender_warning: Sequence[str] | None = None,
+) -> None:
+    """Store a machine draft (committed immediately), clear any error and set
+    or clear the glossary warning. Segments already edited/approved by a human
+    keep their status, so re-translation never silently overrides human work."""
+
+    def as_json(items: Sequence[str] | None) -> str | None:
+        return json.dumps(list(items), ensure_ascii=False) if items else None
+
     with conn:
         conn.execute(
-            "UPDATE segments SET machine_text = ?, error = NULL, updated_at = datetime('now'), "
+            "UPDATE segments SET machine_text = ?, error = NULL, glossary_warning = ?, "
+            "gender_warning = ?, "
+            "updated_at = datetime('now'), "
             "status = CASE WHEN status IN ('pending', 'failed') THEN 'machine_draft' "
             "ELSE status END "
             "WHERE id = ?",
-            (text, segment_id),
+            (text, as_json(glossary_warning), as_json(gender_warning), segment_id),
         )
 
 
