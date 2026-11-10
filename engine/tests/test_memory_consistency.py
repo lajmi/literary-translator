@@ -234,3 +234,10 @@ def test_api_returns_glossary_warning(chapter, tmp_path):
         assert '"event": "memory"' in events[-1]
         segs = c.get(f"/chapters/{chapter_id}").json()["segments"]
     assert [s["glossary_warning"] for s in segs] == [None, ["Nightmare Spell"], None]
+
+
+def test_construct_state_is_not_a_false_miss():
+    """«تعويذة الكابوس» must satisfy "Nightmare Spell" without also demanding «التعويذة»."""
+    mem = Memory(terms=(Term(1, "Spell", "التعويذة"), Term(1, "Nightmare Spell", "تعويذة الكابوس")))
+    assert missing_forms(mem, "He knew the Nightmare Spell.", "عرف تعويذة الكابوس.") == []
+    assert missing_forms(mem, "The Spell chose him.", "اختارته اللعنة.") == [("Spell", "التعويذة")]

@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 
 from engine import db
 from engine.memory import store
-from engine.memory.matching import count_name, count_phrase, count_term
+from engine.memory.matching import count_phrase, drop_nested, name_spans, term_spans
 from engine.memory.store import Character, Phrase, Term
 
 DEFAULT_BUDGET = 800  # tokens
@@ -102,18 +102,36 @@ def load_memory(
 
 
 def find_matches(memory: Memory, texts: Sequence[str]) -> Matches:
-    """Entries occurring in ``texts``, most frequent first."""
-    chars = []
+    """Entries occurring in ``texts``, most frequent first. A name/term match
+    lying inside a longer name/term match is ignored (longest match wins)."""
+    found: list = []
     for c in memory.characters:
-        found = [(en, ar, count_name(en, texts)) for en, ar in c.forms()]
-        found = [f for f in found if f[2]]
-        if found:
-            chars.append(
-                CharacterHit(c, tuple((en, ar) for en, ar, _ in found), sum(n for *_, n in found))
-            )
-    terms = [
-        TermHit(t, n) for t in memory.terms if (n := count_term(t.term_en, t.case_sensitive, texts))
+        for en, ar in c.forms():
+            found += [(span, (c, en, ar)) for span in name_spans(en, texts)]
+    for t in memory.terms:
+        found += [(span, t) for span in term_spans(t.term_en, t.case_sensitive, texts)]
+    char_forms: dict[int, dict[tuple[str, str], int]] = {}
+    char_by_key: dict[int, Character] = {}
+    term_counts: dict[int, int] = {}
+    term_by_key: dict[int, Term] = {}
+    for _span, owner in drop_nested(found):
+        if isinstance(owner, tuple):
+            c, en, ar = owner
+            char_by_key[id(c)] = c
+            forms = char_forms.setdefault(id(c), {})
+            forms[(en, ar)] = forms.get((en, ar), 0) + 1
+        else:
+            term_by_key[id(owner)] = owner
+            term_counts[id(owner)] = term_counts.get(id(owner), 0) + 1
+    chars = [
+        CharacterHit(
+            char_by_key[k],
+            tuple(f for f in char_by_key[k].forms() if f in forms),  # name first, then aliases
+            sum(forms.values()),
+        )
+        for k, forms in char_forms.items()
     ]
+    terms = [TermHit(term_by_key[k], n) for k, n in term_counts.items()]
     phrases = [PhraseHit(p, n) for p in memory.phrases if (n := count_phrase(p.forms(), texts))]
 
     def by_count(hits):

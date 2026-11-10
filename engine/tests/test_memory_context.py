@@ -208,3 +208,24 @@ def test_cli_context_prints_batch_block(tmp_path, capsys):
     out, _ = capsys.readouterr()
     assert "Rain ← رين" in out and "هزّ كتفيه" not in out
     assert cli.main(["--db", dbp, "context", str(ch.id), "--batch", "9"]) == 1
+
+
+def test_longest_match_wins_for_overlapping_entries():
+    mem = Memory(
+        characters=(SUNNY,),
+        terms=(
+            Term(1, "Spell", "التعويذة"),
+            SPELL,  # Nightmare Spell
+            Term(1, "Nightmare", "الكابوس"),
+            Term(1, "First Nightmare", "الكابوس الأول"),
+        ),
+    )
+    m = find_matches(mem, ["The Nightmare Spell chose him. His First Nightmare began."])
+    assert sorted(h.term.term_en for h in m.terms) == ["First Nightmare", "Nightmare Spell"]
+    m = find_matches(mem, ["The Spell is old. The Nightmare Spell is older."])
+    assert {h.term.term_en: h.count for h in m.terms} == {"Spell": 1, "Nightmare Spell": 1}
+    # same text: alias "the old policeman" and a term "policeman" -> alias wins
+    mem2 = Memory(characters=(SUNNY,), terms=(Term(1, "policeman", "الشرطي"),))
+    m = find_matches(mem2, ["The old policeman and another policeman."])
+    assert m.characters[0].forms == (("the old policeman", "الشرطي العجوز"),)
+    assert m.terms[0].count == 1

@@ -7,6 +7,9 @@ Rules:
 - Phrasebook entries match their listed variants exactly (no automatic
   inflection): "shrug", "shrugs", "shrugged", "shrugging".
 - Glossary terms are case-insensitive unless flagged case-sensitive.
+- Overlaps: a match inside a longer entry's match does not count (longest
+  match wins): "Spell" inside "Nightmare Spell" is the term "Nightmare Spell"
+  only. See ``context.find_matches``.
 - Character names have no flag: a form written with a capital letter is matched
   case-sensitively (so "Sunny" ≠ "sunny day", "Rain" ≠ "the rain"); lower-case
   aliases ("the old policeman") are case-insensitive.
@@ -51,3 +54,28 @@ def count_term(term: str, case_sensitive: bool, texts: Iterable[str]) -> int:
 def count_phrase(forms: Iterable[str], texts: Iterable[str]) -> int:
     texts = list(texts)
     return sum(count(english_pattern(f, False, False), texts) for f in forms)
+
+
+Span = tuple[int, int, int]  # (text index, start, end)
+
+
+def spans(pattern: re.Pattern[str], texts: Iterable[str]) -> list[Span]:
+    return [(i, m.start(), m.end()) for i, t in enumerate(texts) for m in pattern.finditer(t)]
+
+
+def name_spans(form: str, texts: Iterable[str]) -> list[Span]:
+    return spans(english_pattern(form, name_is_case_sensitive(form), True), texts)
+
+
+def term_spans(term: str, case_sensitive: bool, texts: Iterable[str]) -> list[Span]:
+    return spans(english_pattern(term, case_sensitive, True), texts)
+
+
+def drop_nested(found: list[tuple[Span, object]]) -> list[tuple[Span, object]]:
+    """Remove matches lying inside a strictly longer match in the same text."""
+    keep = []
+    for (i, a, b), owner in found:
+        inside = any(j == i and c <= a and b <= d and (d - c) > (b - a) for (j, c, d), _ in found)
+        if not inside:
+            keep.append(((i, a, b), owner))
+    return keep
