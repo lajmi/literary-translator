@@ -1,0 +1,130 @@
+"""Runtime settings.
+
+Precedence (highest first): command-line flags > environment variables >
+settings file > built-in defaults.
+
+Settings file: JSON at ``<platformdirs user config dir>/settings.json``
+(Linux ``~/.config/literary-translator/settings.json``, Windows
+``%LOCALAPPDATA%\\literary-translator\\settings.json``), or the path in
+``LT_SETTINGS``. Example::
+
+    {"model": "gemma3:12b", "num_ctx": 8192}
+
+Keys / environment variables:
+    model         LT_MODEL         translation model (default gemma3:12b)
+    vision_model  LT_VISION_MODEL  model that reads images for PNG import (default gemma3:12b)
+    ollama_url    LT_OLLAMA_URL    Ollama base URL, must be local (default http://localhost:11434)
+    num_ctx       LT_NUM_CTX       context window in tokens (default 8192)
+    db_path       LT_DB_PATH       SQLite file (default <user data dir>/library.db)
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any
+
+from platformdirs import user_config_dir, user_data_dir
+
+APP_NAME = "literary-translator"
+DEFAULT_OLLAMA_URL = "http://localhost:11434"
+DEFAULT_MODEL = "gemma3:12b"
+DEFAULT_VISION_MODEL = "gemma3:12b"
+DEFAULT_NUM_CTX = 8192
+
+_FILE_KEYS: dict[str, type] = {
+    "model": str,
+    "vision_model": str,
+    "ollama_url": str,
+    "num_ctx": int,
+    "db_path": str,
+}
+_ENV_KEYS = {
+    "model": "LT_MODEL",
+    "vision_model": "LT_VISION_MODEL",
+    "ollama_url": "LT_OLLAMA_URL",
+    "num_ctx": "LT_NUM_CTX",
+    "db_path": "LT_DB_PATH",
+}
+
+
+class SettingsError(ValueError):
+    """The settings file or an environment variable is invalid."""
+
+
+def default_db_path() -> Path:
+    """Per-user database location (e.g. ~/.local/share/... or %LOCALAPPDATA%\\...)."""
+    return Path(user_data_dir(APP_NAME, appauthor=False)) / "library.db"
+
+
+def settings_path() -> Path:
+    env = os.environ.get("LT_SETTINGS")
+    if env:
+        return Path(env)
+    return Path(user_config_dir(APP_NAME, appauthor=False)) / "settings.json"
+
+
+def _read_file(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except json.JSONDecodeError as exc:
+        raise SettingsError(f"{path}: invalid JSON ({exc})") from exc
+    if not isinstance(data, dict):
+        raise SettingsError(f"{path}: expected a JSON object")
+    unknown = set(data) - set(_FILE_KEYS)
+    if unknown:
+        raise SettingsError(
+            f"{path}: unknown key(s) {sorted(unknown)}; allowed: {sorted(_FILE_KEYS)}"
+        )
+    for key, value in data.items():
+        expected = _FILE_KEYS[key]
+        if not isinstance(value, expected) or isinstance(value, bool):
+            raise SettingsError(f"{path}: {key!r} must be a {expected.__name__}")
+    return data
+
+
+def _positive(name: str, value: int) -> int:
+    if value < 1:
+        raise SettingsError(f"{name} must be a positive integer, got {value}")
+    return value
+
+
+@dataclass(frozen=True)
+class Settings:
+    ollama_url: str = DEFAULT_OLLAMA_URL
+    model: str = DEFAULT_MODEL
+    vision_model: str = DEFAULT_VISION_MODEL
+    num_ctx: int = DEFAULT_NUM_CTX
+    db_path: Path | None = None
+
+    @property
+    def resolved_db_path(self) -> Path:
+        return self.db_path or default_db_path()
+
+    @classmethod
+    def load(cls, path: Path | None = None) -> Settings:
+        """Defaults, overridden by the settings file, overridden by environment."""
+        values: dict[str, Any] = _read_file(path or settings_path())
+        for key, var in _ENV_KEYS.items():
+            if os.environ.get(var):
+                values[key] = os.environ[var]
+        settings = cls()
+        if "model" in values:
+            settings = replace(settings, model=str(values["model"]))
+        if "vision_model" in values:
+            settings = replace(settings, vision_model=str(values["vision_model"]))
+        if "ollama_url" in values:
+            settings = replace(settings, ollama_url=str(values["ollama_url"]))
+        if "num_ctx" in values:
+            try:
+                num_ctx = int(values["num_ctx"])
+            except ValueError as exc:
+                raise SettingsError(f"num_ctx must be an integer: {values['num_ctx']!r}") from exc
+            settings = replace(settings, num_ctx=_positive("num_ctx", num_ctx))
+        if "db_path" in values:
+            settings = replace(settings, db_path=Path(values["db_path"]))
+        return settings

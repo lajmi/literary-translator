@@ -1,0 +1,388 @@
+"""Command-line interface: ``uv run engine <command> ...``."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import shutil
+import sys
+import time
+import unicodedata
+from collections import Counter
+from contextlib import closing
+from dataclasses import replace
+from datetime import datetime
+from pathlib import Path
+
+from engine import compare, db, ocr, pipeline
+from engine.config import Settings, SettingsError, settings_path
+from engine.fileio import ImageError, UnsupportedFileError, is_png, load_chapter
+from engine.translator.ollama_client import OllamaClient, OllamaError
+from engine.translator.segmenter import DEFAULT_MAX_PARAGRAPHS, Segment, segment_chapter
+
+
+def _settings(args: argparse.Namespace) -> Settings:
+    """Settings file + environment, overridden by command-line flags."""
+    s = Settings.load()
+    return Settings(
+        ollama_url=args.ollama_url or s.ollama_url,
+        model=args.model or s.model,
+        num_ctx=getattr(args, "num_ctx", None) or s.num_ctx,
+        db_path=Path(args.db) if args.db else s.db_path,
+    )
+
+
+def _positive_int(value: str) -> int:
+    n = int(value)
+    if n < 1:
+        raise argparse.ArgumentTypeError("must be >= 1")
+    return n
+
+
+def _die(msg: str) -> int:
+    print(f"error: {msg}", file=sys.stderr)
+    return 1
+
+
+def cmd_new_project(args: argparse.Namespace, settings: Settings) -> int:
+    with closing(db.connect(settings.resolved_db_path)) as conn:
+        p = db.create_project(conn, args.title)
+    print(f"Created project {p.id}: {p.title}")
+    return 0
+
+
+def cmd_projects(args: argparse.Namespace, settings: Settings) -> int:
+    with closing(db.connect(settings.resolved_db_path)) as conn:
+        for p in db.list_projects(conn):
+            print(f"{p.id}\t{p.title}")
+            for ch in db.list_chapters(conn, p.id):
+                print(f"  chapter {ch.id}\t{ch.title}")
+    return 0
+
+
+async def _ocr(path: Path, settings: Settings) -> tuple[str, str]:
+    client = ocr.vision_client(settings)
+
+    def on_tile(t: ocr.Tile) -> None:
+        where = (
+            f"tile {t.index + 1}/{t.count} (rows {t.top}-{t.bottom})" if t.count > 1 else "image"
+        )
+        print(
+            f"OCR {where}: {t.result.eval_count} tokens, {t.result.tokens_per_second:.1f} tok/s",
+            file=sys.stderr,
+            flush=True,
+        )
+
+    print(f"Reading {path.name} with {settings.vision_model}...", file=sys.stderr)
+    return await ocr.load_png_chapter(path, client, on_tile)
+
+
+def cmd_import(args: argparse.Namespace, settings: Settings) -> int:
+    path = Path(args.file)
+    if args.vision_model:
+        settings = replace(settings, vision_model=args.vision_model)
+    try:
+        stem, text = asyncio.run(_ocr(path, settings)) if is_png(path) else load_chapter(path)
+    except (FileNotFoundError, UnsupportedFileError, ImageError, OllamaError) as exc:
+        return _die(str(exc))
+    segments = segment_chapter(text)
+    # Title: explicit > detected heading > file name.
+    default_title = segments[0].text if segments and segments[0].kind == "heading" else stem
+    if not segments:
+        return _die("file contains no text")
+    with closing(db.connect(settings.resolved_db_path)) as conn:
+        if db.get_project(conn, args.project_id) is None:
+            return _die(f"project {args.project_id} not found")
+        ch = db.create_chapter(conn, args.project_id, args.title or default_title, segments)
+    kinds = Counter(s.kind for s in segments)
+    summary = f"{kinds['dialogue']} dialogue, {kinds['narration']} narration"
+    if kinds["heading"]:
+        summary += f", {kinds['heading']} heading"
+    print(f"Imported chapter {ch.id} '{ch.title}': {len(segments)} segments ({summary})")
+    return 0
+
+
+async def _translate(args: argparse.Namespace, settings: Settings) -> int:
+    client = OllamaClient(
+        base_url=settings.ollama_url, model=settings.model, num_ctx=settings.num_ctx
+    )
+    await client.check()
+    started = time.perf_counter()
+    with closing(db.connect(settings.resolved_db_path)) as conn:
+        if db.get_chapter(conn, args.chapter_id) is None:
+            return _die(f"chapter {args.chapter_id} not found")
+        async for ev in pipeline.translate_chapter(
+            conn, client, args.chapter_id, retranslate=args.retranslate, batch_size=args.batch_size
+        ):
+            if ev.event == "start":
+                print(
+                    f"Translating {ev.total} segments with {settings.model} "
+                    f"(num_ctx {settings.num_ctx})...",
+                    file=sys.stderr,
+                )
+                if ev.total == 0:
+                    print("Nothing to do (use --retranslate to redo).", file=sys.stderr)
+            elif ev.event == "token" and not args.quiet:
+                print(ev.text, end="", flush=True)
+            elif ev.event == "segment" and ev.skipped:
+                print(f"[#{ev.position} copied as-is: {ev.text!r}]", file=sys.stderr)
+            elif ev.event == "failed":
+                print(f"\n[#{ev.position} FAILED: {ev.error}]", file=sys.stderr, flush=True)
+            elif ev.event == "group":
+                note = " (paragraph-by-paragraph fallback)" if ev.fallback else ""
+                print(
+                    f"\n[{ev.done}/{ev.total}] {ev.eval_tokens} tokens, "
+                    f"{ev.tokens_per_second:.1f} tok/s{note}\n",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            elif ev.event == "done":
+                wall = time.perf_counter() - started
+                print(
+                    f"Done: {ev.done}/{ev.total} segments, {ev.failed} failed, "
+                    f"{ev.requests} requests, {ev.eval_tokens} tokens generated in "
+                    f"{ev.seconds:.1f}s ({ev.tokens_per_second:.1f} tok/s); wall time {wall:.1f}s",
+                    file=sys.stderr,
+                )
+                if ev.failed:
+                    print(
+                        "Some segments failed; run `translate` again to retry them.",
+                        file=sys.stderr,
+                    )
+                    return 2
+    return 0
+
+
+def cmd_translate(args: argparse.Namespace, settings: Settings) -> int:
+    try:
+        return asyncio.run(_translate(args, settings))
+    except OllamaError as exc:
+        return _die(str(exc))
+
+
+async def _compare(args: argparse.Namespace, settings: Settings) -> int:
+    with closing(db.connect(settings.resolved_db_path)) as conn:
+        ch = db.get_chapter(conn, args.chapter_id)
+        if ch is None:
+            return _die(f"chapter {args.chapter_id} not found")
+        rows = [r for r in db.list_segments(conn, ch.id) if r.position >= args.start]
+    if args.limit:
+        rows = rows[: args.limit]
+    if not rows:
+        return _die("no segments in the selected range")
+    segments = [Segment(r.position, r.source_text, r.kind) for r in rows]  # type: ignore[arg-type]
+    models = args.models or [settings.model]
+
+    def client_for(model: str) -> OllamaClient:
+        return OllamaClient(base_url=settings.ollama_url, model=model, num_ctx=settings.num_ctx)
+
+    def on_event(run: compare.Run, ev: pipeline.Progress) -> None:
+        if ev.event == "start":
+            print(
+                f"[{run.label}] {run.model}, batch {run.batch_size}: {ev.total} segments",
+                file=sys.stderr,
+            )
+        elif ev.event == "group":
+            print(
+                f"[{run.label}] {ev.done + ev.failed}/{ev.total}  {ev.tokens_per_second:.1f} tok/s",
+                file=sys.stderr,
+                flush=True,
+            )
+        elif ev.event == "failed":
+            print(f"[{run.label}] #{ev.position} failed: {ev.error}", file=sys.stderr)
+
+    runs = await compare.run_comparison(segments, models, args.batch_size, client_for, on_event)
+    sample = client_for(models[0])
+    report = compare.render_markdown(
+        compare.Comparison(
+            chapter_title=ch.title,
+            chapter_id=ch.id,
+            segments=segments,
+            runs=runs,
+            num_ctx=sample.num_ctx,
+            temperature=sample.temperature,
+        )
+    )
+    out = Path(args.out or f"compare-ch{ch.id}-{datetime.now():%Y%m%d-%H%M%S}.md")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(report, encoding="utf-8", newline="\n")
+    for r in runs:
+        print(
+            f"{r.label}: {r.model} batch {r.batch_size}: {r.requests} requests, "
+            f"{r.fallback_batches} fallbacks, {len(r.errors)} failed, "
+            f"{r.tokens_per_second:.1f} tok/s, wall {r.wall_seconds:.1f}s",
+            file=sys.stderr,
+        )
+    print(f"Report written to {out.resolve()}")
+    return 0
+
+
+def cmd_compare(args: argparse.Namespace, settings: Settings) -> int:
+    try:
+        return asyncio.run(_compare(args, settings))
+    except OllamaError as exc:
+        return _die(str(exc))
+
+
+def _display_width(text: str) -> int:
+    return sum(
+        0 if unicodedata.combining(c) else 2 if unicodedata.east_asian_width(c) in "WF" else 1
+        for c in text
+    )
+
+
+def _wrap(text: str, width: int) -> list[str]:
+    """Greedy word wrap using display width (Arabic diacritics take no columns)."""
+    lines: list[str] = []
+    current = ""
+    for word in text.split():
+        candidate = f"{current} {word}" if current else word
+        if current and _display_width(candidate) > width:
+            lines.append(current)
+            current = word
+        else:
+            current = candidate
+    if current:
+        lines.append(current)
+    return lines or [""]
+
+
+def cmd_show(args: argparse.Namespace, settings: Settings) -> int:
+    with closing(db.connect(settings.resolved_db_path)) as conn:
+        ch = db.get_chapter(conn, args.chapter_id)
+        if ch is None:
+            return _die(f"chapter {args.chapter_id} not found")
+        segs = db.list_segments(conn, ch.id)
+    total = args.width or shutil.get_terminal_size((120, 24)).columns
+    col = max(20, (total - 3) // 2)
+    print(f"Chapter {ch.id}: {ch.title}")
+    print("=" * (col * 2 + 3))
+    for s in segs:
+        ar = s.final_text or s.machine_text or (f"[failed: {s.error}]" if s.error else "—")
+        left, right = _wrap(s.source_text, col), _wrap(ar, col)
+        print(f"#{s.position} {s.kind} · {s.status}")
+        for i in range(max(len(left), len(right))):
+            en = left[i] if i < len(left) else ""
+            a = right[i] if i < len(right) else ""
+            print(f"{en}{' ' * (col - _display_width(en))} │ {a}")
+        print("-" * (col * 2 + 3))
+    return 0
+
+
+def cmd_settings(args: argparse.Namespace, settings: Settings) -> int:
+    path = settings_path()
+    print(f"Settings file: {path} ({'found' if path.is_file() else 'not found, using defaults'})")
+    print(f"model        = {settings.model}")
+    print(f"vision_model = {settings.vision_model}")
+    print(f"num_ctx      = {settings.num_ctx}")
+    print(f"ollama_url   = {settings.ollama_url}")
+    print(f"db_path      = {settings.resolved_db_path}")
+    return 0
+
+
+def cmd_serve(args: argparse.Namespace, settings: Settings) -> int:
+    import uvicorn
+
+    from engine.api import create_app
+
+    # Localhost only: the engine is a private backend for the desktop app.
+    uvicorn.run(create_app(settings), host="127.0.0.1", port=args.port)
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="engine", description=__doc__)
+    parser.add_argument("--db", help="SQLite file (default: per-user data dir, or $LT_DB_PATH)")
+    parser.add_argument("--model", help="Ollama model (default: settings file, else gemma3:12b)")
+    parser.add_argument("--ollama-url", help="Ollama URL (default: http://localhost:11434)")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("new-project", help="create a project")
+    p.add_argument("title")
+    p.set_defaults(func=cmd_new_project)
+
+    p = sub.add_parser("projects", help="list projects and chapters")
+    p.set_defaults(func=cmd_projects)
+
+    p = sub.add_parser(
+        "import", help="import a .txt/.docx chapter, or a .png screenshot (read by a vision model)"
+    )
+    p.add_argument("project_id", type=int)
+    p.add_argument("file")
+    p.add_argument("--title", help="chapter title (default: detected heading, else file name)")
+    p.add_argument("--vision-model", help="model used to read PNG images (default: settings)")
+    p.set_defaults(func=cmd_import)
+
+    p = sub.add_parser("translate", help="machine-translate a chapter (streams output)")
+    p.add_argument("chapter_id", type=int)
+    p.add_argument("--retranslate", action="store_true", help="redo already-drafted segments")
+    p.add_argument("--quiet", action="store_true", help="only show progress, not tokens")
+    p.add_argument(
+        "--batch-size",
+        type=_positive_int,
+        default=DEFAULT_MAX_PARAGRAPHS,
+        help=f"max paragraphs per model request (default {DEFAULT_MAX_PARAGRAPHS})",
+    )
+    p.add_argument(
+        "--num-ctx",
+        type=_positive_int,
+        help="model context window in tokens (default: settings file, else 8192)",
+    )
+    p.set_defaults(func=cmd_translate)
+
+    p = sub.add_parser(
+        "compare",
+        help="compare models/batch sizes on a chapter; writes a Markdown report (DB untouched)",
+    )
+    p.add_argument("chapter_id", type=int)
+    p.add_argument(
+        "--models", nargs="+", metavar="MODEL", help="models to compare (default: --model)"
+    )
+    p.add_argument(
+        "--batch-size",
+        nargs="+",
+        type=_positive_int,
+        default=[DEFAULT_MAX_PARAGRAPHS],
+        metavar="N",
+        help="one or more batch sizes, e.g. --batch-size 12 1 3 "
+        f"(default {DEFAULT_MAX_PARAGRAPHS})",
+    )
+    p.add_argument("--start", type=int, default=0, help="first segment position (default 0)")
+    p.add_argument("--limit", type=_positive_int, help="number of segments (default: all)")
+    p.add_argument("--out", help="report path (default: compare-ch<ID>-<timestamp>.md)")
+    p.add_argument(
+        "--num-ctx",
+        type=_positive_int,
+        help="model context window in tokens (default: settings file, else 8192)",
+    )
+    p.set_defaults(func=cmd_compare)
+
+    p = sub.add_parser("show", help="print a chapter EN / AR side by side")
+    p.add_argument("chapter_id", type=int)
+    p.add_argument("--width", type=int, help="total width in columns")
+    p.set_defaults(func=cmd_show)
+
+    p = sub.add_parser("settings", help="show the settings file location and effective values")
+    p.set_defaults(func=cmd_settings)
+
+    p = sub.add_parser("serve", help="run the HTTP API on 127.0.0.1")
+    p.add_argument("--port", type=int, default=8765)
+    p.set_defaults(func=cmd_serve)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    # Windows consoles may default to a legacy code page; Arabic needs UTF-8.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
+    args = build_parser().parse_args(argv)
+    try:
+        settings = _settings(args)
+    except SettingsError as exc:
+        return _die(str(exc))
+    return args.func(args, settings)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

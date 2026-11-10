@@ -1,0 +1,191 @@
+"""Minimal async client for Ollama's /api/chat endpoint.
+
+Only local endpoints are accepted: manuscript text must never leave the machine.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass, field
+from typing import Any
+from urllib.parse import urlparse
+
+import httpx
+
+from engine.config import DEFAULT_MODEL, DEFAULT_OLLAMA_URL
+
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+_THINK_RE = re.compile(r"<think>.*?</think>\s*", re.DOTALL)
+
+
+# A chat message: {"role": ..., "content": ...} plus optional "images"
+# (list of base64-encoded images) for vision models.
+Message = dict[str, Any]
+
+
+class OllamaError(RuntimeError):
+    """Base class for Ollama failures."""
+
+
+class OllamaNotRunningError(OllamaError):
+    """Ollama could not be reached."""
+
+
+class ModelNotFoundError(OllamaError):
+    """The requested model has not been pulled."""
+
+
+@dataclass
+class ChatChunk:
+    """One streamed piece of the reply. The final chunk has ``done=True`` and stats."""
+
+    content: str
+    done: bool = False
+    eval_count: int = 0  # generated tokens
+    eval_duration_ns: int = 0
+    prompt_eval_count: int = 0
+
+
+@dataclass
+class ChatResult:
+    text: str
+    eval_count: int = 0
+    eval_duration_ns: int = 0
+    prompt_eval_count: int = 0
+
+    @property
+    def tokens_per_second(self) -> float:
+        if not self.eval_duration_ns:
+            return 0.0
+        return self.eval_count / (self.eval_duration_ns / 1e9)
+
+
+@dataclass
+class OllamaClient:
+    """Async Ollama chat client.
+
+    Pass ``transport`` (e.g. ``httpx.MockTransport``) in tests to avoid a real server.
+    """
+
+    base_url: str = DEFAULT_OLLAMA_URL
+    model: str = DEFAULT_MODEL
+    temperature: float = 0.3
+    num_ctx: int = 8192
+    num_predict: int | None = None  # cap on generated tokens (None: model default)
+    transport: httpx.AsyncBaseTransport | None = None
+    timeout: httpx.Timeout = field(
+        default_factory=lambda: httpx.Timeout(connect=5.0, read=600.0, write=30.0, pool=5.0)
+    )
+
+    def __post_init__(self) -> None:
+        host = urlparse(self.base_url).hostname
+        if host not in LOCAL_HOSTS:
+            raise ValueError(
+                f"Refusing non-local Ollama URL {self.base_url!r}: text may only be sent to "
+                "a local endpoint (localhost / 127.0.0.1)."
+            )
+        self.base_url = self.base_url.rstrip("/")
+
+    def _client(self) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            base_url=self.base_url, timeout=self.timeout, transport=self.transport
+        )
+
+    def _not_running(self, exc: Exception) -> OllamaNotRunningError:
+        return OllamaNotRunningError(
+            f"Cannot reach Ollama at {self.base_url}. Is it running? "
+            f"Start it with `ollama serve` (or the Ollama desktop app). ({exc})"
+        )
+
+    def _model_missing(self) -> ModelNotFoundError:
+        return ModelNotFoundError(
+            f"Model {self.model!r} is not available in Ollama. Run: ollama pull {self.model}"
+        )
+
+    async def list_models(self) -> list[str]:
+        """Names of locally pulled models (GET /api/tags)."""
+        try:
+            async with self._client() as client:
+                resp = await client.get("/api/tags")
+                resp.raise_for_status()
+        except httpx.TransportError as exc:
+            raise self._not_running(exc) from exc
+        return [m["name"] for m in resp.json().get("models", [])]
+
+    async def check(self) -> None:
+        """Raise if Ollama is down or the configured model is not pulled."""
+        names = await self.list_models()
+        wanted = {self.model, f"{self.model}:latest"}
+        if not wanted.intersection(names):
+            raise self._model_missing()
+
+    def _payload(self, messages: list[Message], stream: bool) -> dict[str, Any]:
+        return {
+            "model": self.model,
+            "messages": messages,
+            "stream": stream,
+            "think": False,
+            "options": {
+                "temperature": self.temperature,
+                "num_ctx": self.num_ctx,
+                **({"num_predict": self.num_predict} if self.num_predict else {}),
+            },
+        }
+
+    async def stream_chat(self, messages: list[Message]) -> AsyncIterator[ChatChunk]:
+        """Stream the assistant reply chunk by chunk (Ollama NDJSON stream)."""
+        try:
+            async with (
+                self._client() as client,
+                client.stream("POST", "/api/chat", json=self._payload(messages, True)) as resp,
+            ):
+                if resp.status_code == 404:
+                    raise self._model_missing()
+                if resp.status_code >= 400:
+                    body = (await resp.aread()).decode("utf-8", errors="replace")
+                    raise OllamaError(f"Ollama returned HTTP {resp.status_code}: {body}")
+                async for line in resp.aiter_lines():
+                    if not line.strip():
+                        continue
+                    data = json.loads(line)
+                    if "error" in data:
+                        raise OllamaError(f"Ollama error: {data['error']}")
+                    yield ChatChunk(
+                        content=data.get("message", {}).get("content", ""),
+                        done=bool(data.get("done")),
+                        eval_count=data.get("eval_count", 0),
+                        eval_duration_ns=data.get("eval_duration", 0),
+                        prompt_eval_count=data.get("prompt_eval_count", 0),
+                    )
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            raise self._not_running(exc) from exc
+        except httpx.TransportError as exc:
+            # e.g. read timeout or dropped stream mid-generation: a per-request failure.
+            raise OllamaError(f"Ollama request failed: {exc!r}") from exc
+
+    async def chat(
+        self,
+        messages: list[Message],
+        on_token: Callable[[str], None] | None = None,
+    ) -> ChatResult:
+        """Run a chat request (streamed internally) and return the full reply + stats."""
+        parts: list[str] = []
+        result = ChatResult(text="")
+        async for chunk in self.stream_chat(messages):
+            if chunk.content:
+                parts.append(chunk.content)
+                if on_token:
+                    on_token(chunk.content)
+            if chunk.done:
+                result.eval_count = chunk.eval_count
+                result.eval_duration_ns = chunk.eval_duration_ns
+                result.prompt_eval_count = chunk.prompt_eval_count
+        result.text = clean_reply("".join(parts))
+        return result
+
+
+def clean_reply(text: str) -> str:
+    """Drop any reasoning block (in case the model ignores think=false) and trim."""
+    return _THINK_RE.sub("", text).strip()
