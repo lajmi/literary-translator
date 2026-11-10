@@ -481,6 +481,35 @@ def _add_memory_parsers(sub) -> None:
         kp.set_defaults(func=cmd_memory, kind=kind)
 
 
+SEED_DIR = Path(__file__).resolve().parents[2] / "seeds"  # engine/seeds in a checkout
+SEED_FILES = {"style": "style_rules.csv", "phrasebook": "phrasebook.csv"}
+
+
+def cmd_seed(args: argparse.Namespace, settings: Settings) -> int:
+    """Load global style rules and phrasebook from the seeds directory."""
+    seed_dir = Path(args.dir) if args.dir else SEED_DIR
+    with closing(db.connect(settings.resolved_db_path)) as conn:
+        for kind, name in SEED_FILES.items():
+            path = seed_dir / name
+            if not path.is_file():
+                print(f"{kind}: {path} not found, skipped", file=sys.stderr)
+                continue
+            existing = store.list_entries(conn, kind, None)
+            if existing and not args.force:
+                print(
+                    f"{kind}: {len(existing)} global entries already present, skipped "
+                    "(use --force to import anyway)",
+                    file=sys.stderr,
+                )
+                continue
+            try:
+                r = csvio.import_csv(conn, kind, None, path)
+            except csvio.CsvImportError as exc:
+                return _die(f"{path}: nothing imported:\n  " + "\n  ".join(exc.errors))
+            print(f"{kind}: {r.added} added, {r.updated} updated from {path.name}")
+    return 0
+
+
 def cmd_approve(args: argparse.Namespace, settings: Settings) -> int:
     return _set_status(args, settings, "approved")
 
@@ -797,6 +826,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_show)
 
     _add_memory_parsers(sub)
+
+    p = sub.add_parser("seed", help="load global style rules and phrasebook from engine/seeds")
+    p.add_argument("--dir", help="seed directory (default: engine/seeds)")
+    p.add_argument("--force", action="store_true", help="import even if entries exist")
+    p.set_defaults(func=cmd_seed)
 
     p = sub.add_parser("settings", help="show the settings file location and effective values")
     p.set_defaults(func=cmd_settings)
