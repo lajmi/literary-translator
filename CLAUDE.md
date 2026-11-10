@@ -96,8 +96,11 @@ with strict isolation between novels and a small context (8B–12B models, 4–8
   least frequent terms. Characters and style rules are never dropped.
   `engine context <chapter> --batch N` prints the block exactly.
 - **Consistency check** after each batch: every approved name/alias/term found in a
-  segment's source must appear in its approved Arabic form. Allowed attached forms:
-  prefixes و ف ب ل ك ال (and ل+ال → لل), common suffixes, diacritics. If a form is
+  segment's source must appear in its approved Arabic form. The check is about word
+  choice, not grammar. It allows prefixes و ف ب ك ل (and ل+ال → لل), the article or
+  none, plural/feminine endings (ة → ات/ت), pronoun suffixes, tanween alef and
+  diacritics. Different words never pass (الشرطي القديم ≠ الشرطي العجوز). A match inside
+  a longer entry's match is ignored ("Spell" in "Nightmare Spell"). If a form is
   missing, that segment is retried once with a reminder; the version missing fewer
   forms is kept and the rest is stored in `segments.glossary_warning` (shown in
   events, `engine show`, compare reports and the API).
