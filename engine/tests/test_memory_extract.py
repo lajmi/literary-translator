@@ -59,6 +59,8 @@ def test_parse_valid_and_invalid_items():
                 {"en": "Unknown", "type": "term", "ar": "مجهول"},  # not a candidate
                 {"en": "Sunny", "type": "character", "ar": "سني"},  # duplicate
                 {"en": "Nephis", "type": "monster", "ar": "نيفيس"},  # bad type
+                {"en": "Nephis", "type": "character", "ar": "نيفيس/نفيس"},  # alternatives
+                {"en": "Nephis", "type": "character", "ar": "نيفيس أو نفيس"},
                 "garbage",
             ]
         },
@@ -69,7 +71,7 @@ def test_parse_valid_and_invalid_items():
         ("Sunny", "character", "صني", "male"),
         ("Dream Realm", "place", "عالم الأحلام", "unknown"),  # gender only for characters
     ]
-    assert invalid == 5
+    assert invalid == 7
 
 
 @pytest.mark.parametrize("raw", ["not json", "[1, 2]", '{"items": "x"}', "{}"])

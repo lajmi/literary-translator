@@ -176,7 +176,7 @@ PROMPT = """\
 فيما يلي أسماء ومصطلحات وردت في فصل من الرواية، مع جملة من سياق كل منها.
 لكل عنصر حدّد:
 - type: "character" لشخصية، أو "place" لمكان، أو "term" لمصطلح أو لقب أو شيء.
-- ar: صيغته العربية المقترحة (نقل صوتي لأسماء الأعلام، وترجمة دقيقة للمصطلحات).
+- ar: صيغة عربية واحدة فقط (نقل صوتي لأسماء الأعلام دون ترجمة معناها، وترجمة دقيقة للمصطلحات).
 - gender: "male" أو "female" أو "unknown" (للشخصيات فقط).
 أعد JSON فقط بهذا الشكل، دون أي نص آخر:
 {"items": [{"en": "...", "type": "character", "ar": "...", "gender": "male"}]}
@@ -186,6 +186,7 @@ PROMPT = """\
 
 _ARABIC = re.compile(r"[؀-ۿ]")
 _LATIN = re.compile(r"[A-Za-z]")
+_ALTERNATIVES = re.compile(r"[/|]|\s(?:أو)\s")
 
 
 def build_prompt(candidates: Sequence[Candidate]) -> str:
@@ -223,6 +224,7 @@ def parse_proposals(raw: str, candidates: Sequence[Candidate]) -> tuple[list[Pro
             or kind not in TYPES
             or not _ARABIC.search(ar)
             or _LATIN.search(ar)
+            or _ALTERNATIVES.search(ar)  # "الوجه/الجانب": one form is needed
         ):
             invalid += 1
             continue
