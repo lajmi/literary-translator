@@ -13,6 +13,7 @@ budget the block is returned anyway with ``over_budget=True``.
 from __future__ import annotations
 
 import math
+import re
 import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -149,6 +150,21 @@ def find_matches(memory: Memory, texts: Sequence[str]) -> Matches:
     return Matches(by_count(chars), by_count(terms), by_count(phrases))
 
 
+_ADAPT_GENDER = re.compile(r"adapt\s+gender", re.IGNORECASE)
+_FEMALE_FORM = re.compile(r"female\s*:\s*([^;]+)", re.IGNORECASE)
+
+
+def _phrase_line(p: Phrase) -> str:
+    """Phrase with gender guidance taken from its note: "adapt gender to subject"
+    (the Arabic is masculine; adapt it), or an explicit "female: …" form."""
+    line = f"- {p.phrase_en} ← {p.phrase_ar}"
+    if _ADAPT_GENDER.search(p.notes):
+        line += " (بصيغة المذكّر؛ طابِقها مع جنس الفاعل)"
+    elif m := _FEMALE_FORM.search(p.notes):
+        line += f" (للمؤنّث: {m.group(1).strip()})"
+    return line
+
+
 def _character_line(hit: CharacterHit) -> str:
     c = hit.character
     line = f"- {c.name_en} ← {c.name_ar}"
@@ -176,8 +192,7 @@ def render(matches: Matches, style_rules: Sequence[str], summary: str) -> str:
         )
     if matches.phrases:
         sections.append(
-            "تعابير مفضّلة:\n"
-            + "\n".join(f"- {h.phrase.phrase_en} ← {h.phrase.phrase_ar}" for h in matches.phrases)
+            "تعابير مفضّلة:\n" + "\n".join(_phrase_line(h.phrase) for h in matches.phrases)
         )
     if style_rules:
         sections.append("قواعد الأسلوب:\n" + "\n".join(f"- {r}" for r in style_rules))

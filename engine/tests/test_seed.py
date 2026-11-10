@@ -9,6 +9,8 @@ def test_seed_style_rules_and_phrasebook(tmp_path, capsys):
     conn = db.connect(dbp)
     rules = [r.rule_ar for r in store.list_entries(conn, "style", None)]
     assert len(rules) == 4 and "« »" in rules[0] and "[ ]" in rules[1]
+    bundled = {p.phrase_en: p for p in store.list_entries(conn, "phrasebook", None)}
+    assert len(bundled) >= 20 and bundled["nodded"].notes == "adapt gender to subject"
     conn.close()
 
     # second run doesn't overwrite edited rules
@@ -30,8 +32,10 @@ def test_seed_style_rules_and_phrasebook(tmp_path, capsys):
         encoding="utf-8-sig",
     )
     assert cli.main(["--db", dbp, "seed", "--dir", str(seeds)]) == 0
+    assert "phrasebook: " in capsys.readouterr().err  # bundled phrasebook present: skipped
+    assert cli.main(["--db", dbp, "seed", "--dir", str(seeds), "--force"]) == 0
     out, err = capsys.readouterr()
-    assert "phrasebook: 2 added" in out and "style_rules.csv not found" in err
+    assert "phrasebook: 0 added, 2 updated" in out and "style_rules.csv not found" in err
     conn = db.connect(dbp)
     phrases = {p.phrase_en: p for p in store.list_entries(conn, "phrasebook", None)}
     assert phrases["shrugged"].variants == ("shrug", "shrugs", "shrugging")

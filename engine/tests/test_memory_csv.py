@@ -124,3 +124,24 @@ def test_characters_need_a_project(conn, tmp_path):
     path.write_text("name_en,name_ar\nSunny,صني\n", encoding="utf-8")
     with pytest.raises(CsvImportError, match="project"):
         import_csv(conn, "characters", None, path)
+
+
+def test_phrasebook_seed_format_and_legacy_headers(conn, tmp_path):
+    a = db.create_project(conn, "A").id
+    seed = tmp_path / "phrasebook.csv"
+    seed.write_text(
+        "term_en,variants,term_ar,notes\n"
+        "shrugged,shrug|shrugs|shrugged|shrugging,هزّ كتفيه,male subject; female: هزّت كتفيها\n"
+        "nodded,nod|nods,أومأ برأسه,adapt gender to subject\n",
+        encoding="utf-8",
+    )
+    assert import_csv(conn, "phrasebook", None, seed).added == 2
+    p = store.find_by_key(conn, "phrasebook", None, "shrugged")
+    assert p.variants == ("shrug", "shrugs", "shrugging")  # duplicate of the key dropped
+    assert p.notes == "male subject; female: هزّت كتفيها"
+    out = tmp_path / "out.csv"
+    export_csv(conn, "phrasebook", None, out)
+    assert out.read_text(encoding="utf-8-sig").splitlines()[0] == "term_en,variants,term_ar,notes"
+    legacy = tmp_path / "legacy.csv"
+    legacy.write_text("phrase_en,phrase_ar,variants\nsighed,تنهّد,sigh | sighs\n", encoding="utf-8")
+    assert import_csv(conn, "phrasebook", a, legacy).added == 1

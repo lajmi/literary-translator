@@ -27,14 +27,22 @@ from engine.memory.store import Alias, InvalidEntryError
 COLUMNS: dict[str, tuple[str, ...]] = {
     "characters": ("name_en", "name_ar", "gender", "aliases", "description", "status", "notes"),
     "glossary": ("term_en", "term_ar", "category", "case_sensitive", "status", "notes"),
-    "phrasebook": ("phrase_en", "phrase_ar", "variants", "notes"),
+    "phrasebook": ("term_en", "variants", "term_ar", "notes"),
     "style": ("position", "rule_ar"),
 }
 REQUIRED: dict[str, tuple[str, ...]] = {
     "characters": ("name_en", "name_ar"),
     "glossary": ("term_en", "term_ar"),
-    "phrasebook": ("phrase_en", "phrase_ar"),
+    "phrasebook": ("term_en", "term_ar"),
     "style": ("rule_ar",),
+}
+# CSV column -> entry field, where they differ (the phrasebook uses the seed
+# file's names); old exports with phrase_en/phrase_ar headers are still read.
+FIELD_OF: dict[str, dict[str, str]] = {
+    "phrasebook": {"term_en": "phrase_en", "term_ar": "phrase_ar"}
+}
+HEADER_ALIASES: dict[str, dict[str, str]] = {
+    "phrasebook": {"phrase_en": "term_en", "phrase_ar": "term_ar"}
 }
 SEP = " | "
 _TRUE = {"yes", "true", "1", "y", "نعم"}
@@ -92,7 +100,9 @@ def export_text(conn: sqlite3.Connection, kind: str, project_id: int | None) -> 
     writer = csv.writer(buffer)
     writer.writerow(COLUMNS[kind])
     for e in entries:
-        writer.writerow([_cell(kind, c, getattr(e, c)) for c in COLUMNS[kind]])
+        writer.writerow(
+            [_cell(kind, c, getattr(e, FIELD_OF.get(kind, {}).get(c, c))) for c in COLUMNS[kind]]
+        )
     return buffer.getvalue(), len(entries)
 
 
@@ -109,7 +119,9 @@ def read_rows(kind: str, path: Path) -> list[tuple[int, dict[str, Any]]]:
     """(line number, parsed fields) for every non-empty row; raises CsvImportError."""
     with path.open(encoding="utf-8-sig", newline="") as f:
         reader = csv.DictReader(f)
-        header = [h.strip() for h in reader.fieldnames or []]
+        aliases = HEADER_ALIASES.get(kind, {})
+        reader.fieldnames = [aliases.get(h.strip(), h.strip()) for h in reader.fieldnames or []]
+        header = list(reader.fieldnames)
         missing = [c for c in REQUIRED[kind] if c not in header]
         unknown = [h for h in header if h and h not in COLUMNS[kind]]
         problems = [f"header: missing column(s) {missing}"] if missing else []
@@ -126,7 +138,9 @@ def read_rows(kind: str, path: Path) -> list[tuple[int, dict[str, Any]]]:
                 parsed = {c: _parse_cell(c, values[c]) for c in COLUMNS[kind] if c in values}
                 # empty optional cells fall back to defaults
                 parsed = {
-                    k: v for k, v in parsed.items() if not (v == "" and k not in REQUIRED[kind])
+                    FIELD_OF.get(kind, {}).get(k, k): v
+                    for k, v in parsed.items()
+                    if not (v == "" and k not in REQUIRED[kind])
                 }
                 rows.append((line, parsed))
             except InvalidEntryError as exc:

@@ -235,3 +235,17 @@ def test_unknown_gender_has_no_rule():
     mem = Memory(characters=(Character(1, "Kai", "كاي"),))
     line = build_context(mem, ["Kai waved."]).text.splitlines()[-1]
     assert line == "- Kai ← كاي"
+
+
+def test_phrase_gender_notes():
+    mem = Memory(
+        phrases=(
+            Phrase(None, "nodded", "أومأ برأسه", ("nod", "nods"), "adapt gender to subject"),
+            Phrase(None, "shrugged", "هزّ كتفيه", ("shrug",), "male subject; female: هزّت كتفيها"),
+            Phrase(None, "tsk", "تسك", (), "interjection in dialogue"),
+        )
+    )
+    t = build_context(mem, ["She nodded and shrugged. Tsk."]).text
+    assert "- nodded ← أومأ برأسه (بصيغة المذكّر؛ طابِقها مع جنس الفاعل)" in t
+    assert "- shrugged ← هزّ كتفيه (للمؤنّث: هزّت كتفيها)" in t
+    assert "- tsk ← تسك\n" in t + "\n"
