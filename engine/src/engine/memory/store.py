@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from dataclasses import asdict, dataclass, fields, replace
+from dataclasses import MISSING, asdict, dataclass, fields, replace
 from typing import Any, Literal
 
 Gender = Literal["male", "female", "unknown"]
@@ -338,3 +338,66 @@ def get_summary(conn: sqlite3.Connection, chapter_id: int) -> Summary | None:
         (chapter_id,),
     ).fetchone()
     return Summary(**row) if row else None
+
+
+# --- plain-dict conversion (CLI, CSV, API) ---------------------------------------
+
+
+def to_dict(entry: Entry) -> dict[str, Any]:
+    """JSON-friendly dict, including ``id`` and ``kind``."""
+    data = asdict(entry)
+    for key in ("aliases", "variants"):
+        if key in data:
+            data[key] = list(data[key])
+    return {"kind": kind_of(entry), **data}
+
+
+def from_dict(kind: str, project_id: int | None, data: dict[str, Any]) -> Entry:
+    """Build (and validate) an entry of ``kind`` in scope ``project_id``.
+    Unknown keys are an error; ``id``/``kind``/``project_id`` in ``data`` are ignored."""
+    if kind not in SPECS:
+        raise InvalidEntryError(f"unknown kind {kind!r}; expected one of {KINDS}")
+    data = {k: v for k, v in data.items() if k not in ("id", "kind", "project_id")}
+    allowed = set(_columns(SPECS[kind].cls)) - {"project_id"}
+    unknown = set(data) - allowed
+    if unknown:
+        raise InvalidEntryError(f"unknown field(s) for {kind}: {sorted(unknown)}")
+    required = [
+        f.name
+        for f in fields(SPECS[kind].cls)
+        if f.name not in ("project_id", "id") and f.default is MISSING
+    ]
+    missing = [name for name in required if name not in data]
+    if missing:
+        raise InvalidEntryError(f"missing required field(s) for {kind}: {missing}")
+    return validate(SPECS[kind].cls(project_id=project_id, **coerce(kind, data)))
+
+
+def coerce(kind: str, data: dict[str, Any]) -> dict[str, Any]:
+    """Convert loosely typed values (JSON lists, strings) to dataclass field types."""
+    out = dict(data)
+    if "aliases" in out:
+        aliases = []
+        for a in out["aliases"] or ():
+            if isinstance(a, Alias):
+                aliases.append(a)
+            elif isinstance(a, dict) and set(a) == {"en", "ar"}:
+                aliases.append(Alias(str(a["en"]), str(a["ar"])))
+            else:
+                raise InvalidEntryError('each alias must be {"en": ..., "ar": ...}')
+        out["aliases"] = tuple(aliases)
+    if "variants" in out:
+        out["variants"] = tuple(str(v) for v in out["variants"] or ())
+    if "case_sensitive" in out and not isinstance(out["case_sensitive"], bool):
+        raise InvalidEntryError("case_sensitive must be true or false")
+    if "position" in out:
+        try:
+            out["position"] = int(out["position"])
+        except (TypeError, ValueError) as exc:
+            raise InvalidEntryError("position must be an integer") from exc
+    for key in ("first_chapter_id",):
+        if key in out and out[key] not in (None, ""):
+            out[key] = int(out[key])
+        elif key in out:
+            out[key] = None
+    return out

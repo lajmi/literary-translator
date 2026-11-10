@@ -229,6 +229,8 @@ def test_api_returns_glossary_warning(chapter, tmp_path):
     app = create_app(Settings(db_path=dbp), transport=fake.transport)
     with TestClient(app) as c:
         events = c.post(f"/chapters/{chapter_id}/translate").text.splitlines()
-        assert '"glossary_warnings": 1' in events[-1]
+        done = next(e for e in events if '"event": "done"' in e)
+        assert '"glossary_warnings": 1' in done
+        assert '"event": "memory"' in events[-1]
         segs = c.get(f"/chapters/{chapter_id}").json()["segments"]
     assert [s["glossary_warning"] for s in segs] == [None, ["Nightmare Spell"], None]

@@ -18,7 +18,7 @@ from pathlib import Path
 from engine import compare, db, ocr, pipeline
 from engine.config import Settings, SettingsError, settings_path
 from engine.fileio import ImageError, UnsupportedFileError, is_png, load_chapter
-from engine.memory import extract, store
+from engine.memory import csvio, extract, store
 from engine.memory.context import build_context, load_memory
 from engine.memory.postchapter import after_chapter
 from engine.memory.summary import SummaryError, summarize_chapter
@@ -305,6 +305,180 @@ def _set_status(args: argparse.Namespace, settings: Settings, status: str) -> in
     )
     print(f"{status}: {label}")
     return 0
+
+
+# --- memory management: glossary / characters / phrasebook / style ---------------
+
+# CLI flag -> entry field, per kind
+MEMORY_FLAGS: dict[str, dict[str, str]] = {
+    "characters": {
+        "en": "name_en", "ar": "name_ar", "gender": "gender", "alias": "aliases",
+        "description": "description", "notes": "notes", "status": "status",
+    },
+    "glossary": {
+        "en": "term_en", "ar": "term_ar", "category": "category",
+        "case_sensitive": "case_sensitive", "notes": "notes", "status": "status",
+    },
+    "phrasebook": {"en": "phrase_en", "ar": "phrase_ar", "variant": "variants", "notes": "notes"},
+    "style": {"rule": "rule_ar", "position": "position"},
+}  # fmt: skip
+
+
+def _add_memory_field_args(p: argparse.ArgumentParser, kind: str) -> None:
+    if kind == "style":
+        p.add_argument("--rule", help="the rule, in Arabic")
+        p.add_argument("--position", type=_positive_int, help="1-based order")
+        return
+    p.add_argument("--en", help="English form (the matching key)")
+    p.add_argument("--ar", help="approved Arabic form")
+    p.add_argument("--notes")
+    if kind == "characters":
+        p.add_argument("--gender", choices=store.GENDERS)
+        p.add_argument("--alias", action="append", metavar="EN=AR", help="repeatable")
+        p.add_argument("--description", help="one line")
+    if kind == "glossary":
+        p.add_argument("--category", choices=store.CATEGORIES)
+        p.add_argument("--case-sensitive", action=argparse.BooleanOptionalAction, default=None)
+    if kind in ("characters", "glossary"):
+        p.add_argument("--status", choices=store.STATUSES)
+    if kind == "phrasebook":
+        p.add_argument("--variant", action="append", help="inflected form, repeatable")
+
+
+def _memory_fields(kind: str, args: argparse.Namespace) -> dict:
+    fields: dict = {}
+    for flag, name in MEMORY_FLAGS[kind].items():
+        value = getattr(args, flag, None)
+        if value is None:
+            continue
+        if name == "aliases":
+            value = csvio._parse_cell("aliases", "|".join(value))
+        elif name == "variants":
+            value = tuple(value)
+        fields[name] = value
+    return fields
+
+
+def _memory_scope(args: argparse.Namespace, kind: str) -> int | None:
+    if getattr(args, "global_scope", False):
+        if args.project is not None:
+            raise store.InvalidEntryError("use either --project or --global, not both")
+        if kind not in store.GLOBAL_KINDS:
+            raise store.InvalidEntryError(f"{kind} entries always belong to a project")
+        return None
+    if args.project is None:
+        hint = " (or --global)" if kind in store.GLOBAL_KINDS else ""
+        raise store.InvalidEntryError(f"give --project N{hint}")
+    return args.project
+
+
+def _format_entry(e: store.Entry) -> str:
+    scope = "global" if e.project_id is None else f"project {e.project_id}"
+    if isinstance(e, store.Character):
+        aliases = ", ".join(f"{a.en}={a.ar}" for a in e.aliases)
+        extra = f"\taliases: {aliases}" if aliases else ""
+        return f"{e.id}\t{e.status}\t{e.name_en} → {e.name_ar}\t{e.gender}{extra}"
+    if isinstance(e, store.Term):
+        cs = "\tcase-sensitive" if e.case_sensitive else ""
+        return f"{e.id}\t{e.status}\t{e.category}\t{e.term_en} → {e.term_ar}{cs}"
+    if isinstance(e, store.Phrase):
+        variants = f"\t({', '.join(e.variants)})" if e.variants else ""
+        return f"{e.id}\t{scope}\t{e.phrase_en} → {e.phrase_ar}{variants}"
+    return f"{e.id}\t{scope}\t{e.position}. {e.rule_ar}"
+
+
+def cmd_memory(args: argparse.Namespace, settings: Settings) -> int:
+    kind, action = args.kind, args.action
+    try:
+        with closing(db.connect(settings.resolved_db_path)) as conn:
+            if action in ("list", "add", "export", "import"):
+                scope = _memory_scope(args, kind)
+                if scope is not None and db.get_project(conn, scope) is None:
+                    return _die(f"project {scope} not found")
+            if action == "list":
+                if getattr(args, "effective", False) and scope is not None:
+                    entries = (
+                        store.effective_phrasebook(conn, scope)
+                        if kind == "phrasebook"
+                        else store.effective_style_rules(conn, scope)
+                    )
+                else:
+                    entries = store.list_entries(conn, kind, scope, getattr(args, "status", None))
+                for e in entries:
+                    print(_format_entry(e))
+                if not entries:
+                    print("(none)", file=sys.stderr)
+            elif action == "add":
+                entry = store.add(conn, store.from_dict(kind, scope, _memory_fields(kind, args)))
+                print(f"added {_format_entry(entry)}")
+            elif action == "edit":
+                fields = _memory_fields(kind, args)
+                if not fields:
+                    return _die("nothing to change")
+                entry = store.update(conn, kind, args.id, **fields)
+                print(f"updated {_format_entry(entry)}")
+            elif action == "delete":
+                store.delete(conn, kind, args.id)
+                print(f"deleted {kind} entry {args.id}")
+            elif action == "export":
+                n = csvio.export_csv(conn, kind, scope, Path(args.file))
+                print(f"exported {n} {kind} entries to {Path(args.file).resolve()}")
+            elif action == "import":
+                r = csvio.import_csv(conn, kind, scope, Path(args.file))
+                print(f"imported {kind}: {r.added} added, {r.updated} updated")
+    except csvio.CsvImportError as exc:
+        return _die("import cancelled, nothing changed:\n  " + "\n  ".join(exc.errors))
+    except store.InvalidEntryError as exc:
+        return _die(str(exc))
+    except KeyError as exc:
+        return _die(str(exc.args[0]))
+    except FileNotFoundError as exc:
+        return _die(f"file not found: {exc.filename}")
+    return 0
+
+
+def _scoped(actions, kind: str, name: str, help_: str) -> argparse.ArgumentParser:
+    """Sub-command taking -p/--project (and --global for phrasebook/style)."""
+    ap = actions.add_parser(name, help=help_)
+    ap.add_argument("-p", "--project", type=int, help="project id")
+    if kind in store.GLOBAL_KINDS:
+        ap.add_argument(
+            "--global",
+            dest="global_scope",
+            action="store_true",
+            help="the global scope shared by all novels",
+        )
+    return ap
+
+
+def _add_memory_parsers(sub) -> None:
+    helps = {
+        "characters": "characters of a novel (names, aliases, gender)",
+        "glossary": "terms, places, titles and items of a novel",
+        "phrasebook": "recurring expressions; global or per novel",
+        "style": "ordered style rules; global or per novel",
+    }
+    for kind in store.KINDS:
+        kp = sub.add_parser(kind, help=helps[kind])
+        actions = kp.add_subparsers(dest="action", required=True)
+
+        ap = _scoped(actions, kind, "list", "list entries")
+        if kind in ("characters", "glossary"):
+            ap.add_argument("--status", choices=store.STATUSES)
+        else:
+            ap.add_argument("--effective", action="store_true", help="global + project merged")
+        ap = _scoped(actions, kind, "add", "add an entry")
+        _add_memory_field_args(ap, kind)
+        ap = actions.add_parser("edit", help="change fields of an entry")
+        ap.add_argument("id", type=int)
+        _add_memory_field_args(ap, kind)
+        ap = actions.add_parser("delete", help="delete an entry")
+        ap.add_argument("id", type=int)
+        ap = _scoped(actions, kind, "export", "write entries to a CSV file (UTF-8, header row)")
+        ap.add_argument("file")
+        ap = _scoped(actions, kind, "import", "add/update entries from a CSV file (all-or-nothing)")
+        ap.add_argument("file")
+        kp.set_defaults(func=cmd_memory, kind=kind)
 
 
 def cmd_approve(args: argparse.Namespace, settings: Settings) -> int:
@@ -621,6 +795,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("chapter_id", type=int)
     p.add_argument("--width", type=int, help="total width in columns")
     p.set_defaults(func=cmd_show)
+
+    _add_memory_parsers(sub)
 
     p = sub.add_parser("settings", help="show the settings file location and effective values")
     p.set_defaults(func=cmd_settings)
