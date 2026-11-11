@@ -316,7 +316,9 @@ async def translate_chapter(
         batch_size=batch_size,
     ):
         if ev.event == "segment":
-            db.save_machine_text(conn, ids[ev.position], ev.text, ev.warnings, ev.gender)
+            db.save_machine_text(
+                conn, ids[ev.position], ev.text, ev.warnings, ev.gender, model=client.model
+            )
         elif ev.event == "failed":
             db.mark_failed(conn, ids[ev.position], ev.error)
         yield ev

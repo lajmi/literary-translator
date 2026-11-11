@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
@@ -184,6 +184,20 @@ MIGRATIONS: list[str] = [
     -- JSON list of English character names with a wrong-gender form; NULL = none
     ALTER TABLE segments ADD COLUMN gender_warning TEXT;
     """,
+    # 5 — desktop UI: edit history with its origin (user|model, model name) for
+    # learning in Phase 5; original image of chapters imported from screenshots;
+    # English title and author of a project.
+    """
+    ALTER TABLE revisions ADD COLUMN source TEXT NOT NULL DEFAULT 'user';
+    ALTER TABLE revisions ADD COLUMN model TEXT;
+    ALTER TABLE chapters ADD COLUMN source_image TEXT;  -- file name in <data dir>/images
+    ALTER TABLE projects ADD COLUMN original_title TEXT NOT NULL DEFAULT '';
+    ALTER TABLE projects ADD COLUMN author TEXT NOT NULL DEFAULT '';
+    CREATE INDEX idx_revisions_source ON revisions(source, id);
+    CREATE TRIGGER revisions_valid_source BEFORE INSERT ON revisions
+    WHEN NEW.source NOT IN ('user', 'model')
+    BEGIN SELECT RAISE(ABORT, 'invalid revision source'); END;
+    """,
 ]
 
 
@@ -192,6 +206,8 @@ class Project:
     id: int
     title: str
     created_at: str
+    original_title: str = ""  # e.g. "Pride and Prejudice"
+    author: str = ""
 
 
 @dataclass(frozen=True)
@@ -224,6 +240,8 @@ class Revision:
     before: str | None
     after: str | None
     created_at: str
+    source: str = "user"  # "user" (human edit) or "model" (machine translation)
+    model: str | None = None
 
 
 def connect(path: Path | str) -> sqlite3.Connection:
@@ -267,9 +285,17 @@ def migrate(conn: sqlite3.Connection) -> None:
 # --- projects ---------------------------------------------------------------
 
 
-def create_project(conn: sqlite3.Connection, title: str) -> Project:
+_PROJECT_COLS = "id, title, created_at, original_title, author"
+
+
+def create_project(
+    conn: sqlite3.Connection, title: str, original_title: str = "", author: str = ""
+) -> Project:
     with conn:
-        cur = conn.execute("INSERT INTO projects (title) VALUES (?)", (title,))
+        cur = conn.execute(
+            "INSERT INTO projects (title, original_title, author) VALUES (?, ?, ?)",
+            (title, original_title.strip(), author.strip()),
+        )
     project = get_project(conn, cur.lastrowid)
     assert project is not None
     return project
@@ -277,13 +303,13 @@ def create_project(conn: sqlite3.Connection, title: str) -> Project:
 
 def get_project(conn: sqlite3.Connection, project_id: int) -> Project | None:
     row = conn.execute(
-        "SELECT id, title, created_at FROM projects WHERE id = ?", (project_id,)
+        f"SELECT {_PROJECT_COLS} FROM projects WHERE id = ?", (project_id,)
     ).fetchone()
     return Project(**row) if row else None
 
 
 def list_projects(conn: sqlite3.Connection) -> list[Project]:
-    rows = conn.execute("SELECT id, title, created_at FROM projects ORDER BY id").fetchall()
+    rows = conn.execute(f"SELECT {_PROJECT_COLS} FROM projects ORDER BY id").fetchall()
     return [Project(**r) for r in rows]
 
 
@@ -385,15 +411,22 @@ def save_machine_text(
     text: str,
     glossary_warning: Sequence[str] | None = None,
     gender_warning: Sequence[str] | None = None,
+    model: str | None = None,
 ) -> None:
-    """Store a machine draft (committed immediately), clear any error and set
-    or clear the glossary warning. Segments already edited/approved by a human
+    """Store a machine draft (committed immediately) with a revision row (source
+    "model") if the machine text changed, clear any error and set or clear the
+    warnings. Segments already edited/approved by a human
     keep their status, so re-translation never silently overrides human work."""
 
     def as_json(items: Sequence[str] | None) -> str | None:
         return json.dumps(list(items), ensure_ascii=False) if items else None
 
     with conn:
+        old = conn.execute(
+            "SELECT machine_text FROM segments WHERE id = ?", (segment_id,)
+        ).fetchone()
+        if old is not None and old["machine_text"] != text:
+            _add_revision(conn, segment_id, old["machine_text"], text, "model", model)
         conn.execute(
             "UPDATE segments SET machine_text = ?, error = NULL, glossary_warning = ?, "
             "gender_warning = ?, "
@@ -420,7 +453,8 @@ def mark_failed(conn: sqlite3.Connection, segment_id: int, error: str) -> None:
 def save_final_text(
     conn: sqlite3.Connection, segment_id: int, text: str, status: Status = "edited"
 ) -> None:
-    """Record a human edit (with a revision row) and update the segment status."""
+    """Record a human edit and set the status. A revision row (source "user") is
+    written whenever the displayed text actually changes."""
     if status not in STATUSES:
         raise ValueError(f"invalid status {status!r}")
     with conn:
@@ -429,11 +463,9 @@ def save_final_text(
         ).fetchone()
         if row is None:
             raise KeyError(f"segment {segment_id} not found")
-        before = row["final_text"] if row["final_text"] is not None else row["machine_text"]
-        conn.execute(
-            "INSERT INTO revisions (segment_id, before, after) VALUES (?, ?, ?)",
-            (segment_id, before, text),
-        )
+        before = _displayed(row)
+        if before != text:  # every change of text is recorded (source "user")
+            _add_revision(conn, segment_id, before, text, "user")
         conn.execute(
             "UPDATE segments SET final_text = ?, status = ?, updated_at = datetime('now') "
             "WHERE id = ?",
@@ -441,10 +473,143 @@ def save_final_text(
         )
 
 
+def _displayed(row: sqlite3.Row) -> str | None:
+    return row["final_text"] if row["final_text"] is not None else row["machine_text"]
+
+
+def _add_revision(
+    conn: sqlite3.Connection,
+    segment_id: int,
+    before: str | None,
+    after: str | None,
+    source: str,
+    model: str | None = None,
+) -> None:
+    conn.execute(
+        "INSERT INTO revisions (segment_id, before, after, source, model) VALUES (?, ?, ?, ?, ?)",
+        (segment_id, before, after, source, model),
+    )
+
+
+def set_status(conn: sqlite3.Connection, segment_id: int, status: Status) -> None:
+    """Change only the status (e.g. approve without editing)."""
+    if status not in STATUSES:
+        raise ValueError(f"invalid status {status!r}")
+    with conn:
+        cur = conn.execute(
+            "UPDATE segments SET status = ?, updated_at = datetime('now') WHERE id = ?",
+            (status, segment_id),
+        )
+    if cur.rowcount == 0:
+        raise KeyError(f"segment {segment_id} not found")
+
+
+def replace_with_machine_text(
+    conn: sqlite3.Connection,
+    segment_id: int,
+    text: str,
+    model: str,
+    warnings: Sequence[str] | None = None,
+    gender: Sequence[str] | None = None,
+) -> None:
+    """Explicit re-translation of one segment: the new machine text replaces what
+    was displayed (a human final text is cleared, but kept in the revisions) and
+    the status returns to machine_draft."""
+    with conn:
+        row = conn.execute(
+            "SELECT final_text, machine_text FROM segments WHERE id = ?", (segment_id,)
+        ).fetchone()
+        if row is None:
+            raise KeyError(f"segment {segment_id} not found")
+        _add_revision(conn, segment_id, _displayed(row), text, "model", model)
+        conn.execute(
+            "UPDATE segments SET machine_text = ?, final_text = NULL, status = 'machine_draft', "
+            "error = NULL, glossary_warning = ?, gender_warning = ?, updated_at = datetime('now') "
+            "WHERE id = ?",
+            (
+                text,
+                json.dumps(list(warnings), ensure_ascii=False) if warnings else None,
+                json.dumps(list(gender), ensure_ascii=False) if gender else None,
+                segment_id,
+            ),
+        )
+
+
 def list_revisions(conn: sqlite3.Connection, segment_id: int) -> list[Revision]:
     rows = conn.execute(
-        "SELECT id, segment_id, before, after, created_at FROM revisions "
+        "SELECT id, segment_id, before, after, created_at, source, model FROM revisions "
         "WHERE segment_id = ? ORDER BY id",
         (segment_id,),
     ).fetchall()
     return [Revision(**r) for r in rows]
+
+
+# --- chapter images and progress (desktop UI) ------------------------------------
+
+
+def set_chapter_image(conn: sqlite3.Connection, chapter_id: int, file_name: str | None) -> None:
+    with conn:
+        conn.execute("UPDATE chapters SET source_image = ? WHERE id = ?", (file_name, chapter_id))
+
+
+def chapter_image(conn: sqlite3.Connection, chapter_id: int) -> str | None:
+    row = conn.execute("SELECT source_image FROM chapters WHERE id = ?", (chapter_id,)).fetchone()
+    return row["source_image"] if row else None
+
+
+@dataclass
+class ChapterProgress:
+    id: int
+    position: int
+    title: str
+    has_image: bool
+    total: int = 0
+    counts: dict[str, int] = field(default_factory=dict)  # status -> segments
+
+    @property
+    def approved(self) -> bool:
+        return self.total > 0 and self.counts.get("approved", 0) == self.total
+
+
+def project_progress(conn: sqlite3.Connection, project_id: int) -> list[ChapterProgress]:
+    """Per chapter, in order: number of segments by status."""
+    rows = conn.execute(
+        "SELECT c.id, c.position, c.title, c.source_image, s.status, COUNT(s.id) AS n "
+        "FROM chapters c LEFT JOIN segments s ON s.chapter_id = c.id "
+        "WHERE c.project_id = ? GROUP BY c.id, s.status ORDER BY c.position",
+        (project_id,),
+    ).fetchall()
+    chapters: dict[int, ChapterProgress] = {}
+    for r in rows:
+        ch = chapters.setdefault(
+            r["id"], ChapterProgress(r["id"], r["position"], r["title"], bool(r["source_image"]))
+        )
+        if r["status"] is not None:
+            ch.counts[r["status"]] = r["n"]
+            ch.total += r["n"]
+    return list(chapters.values())
+
+
+@dataclass(frozen=True)
+class LastEdit:
+    project_id: int
+    chapter_id: int
+    chapter_title: str
+    segment_id: int
+    at: str
+
+
+def last_user_edit(conn: sqlite3.Connection, project_id: int | None = None) -> LastEdit | None:
+    """The most recent human edit, overall or within one project."""
+    sql = (
+        "SELECT c.project_id, c.id AS chapter_id, c.title AS chapter_title, "
+        "s.id AS segment_id, r.created_at AS at FROM revisions r "
+        "JOIN segments s ON s.id = r.segment_id JOIN chapters c ON c.id = s.chapter_id "
+        "WHERE r.source = 'user'"
+    )
+    params: tuple = ()
+    if project_id is not None:
+        sql += " AND c.project_id = ?"
+        params = (project_id,)
+    row = conn.execute(sql + " ORDER BY r.id DESC LIMIT 1", params).fetchone()
+    return LastEdit(**row) if row else None

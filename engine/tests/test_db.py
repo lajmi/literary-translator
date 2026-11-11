@@ -71,8 +71,15 @@ def test_final_text_records_revisions(conn):
     db.save_final_text(conn, seg.id, "edit1")
     db.save_final_text(conn, seg.id, "edit2")
     revs = db.list_revisions(conn, seg.id)
-    assert [(r.before, r.after) for r in revs] == [("draft", "edit1"), ("edit1", "edit2")]
+    assert [(r.before, r.after, r.source) for r in revs] == [
+        (None, "draft", "model"),
+        ("draft", "edit1", "user"),
+        ("edit1", "edit2", "user"),
+    ]
     assert db.get_segment(conn, seg.id).status == "edited"
+    db.save_final_text(conn, seg.id, "edit2", status="approved")  # same text: no revision
+    assert len(db.list_revisions(conn, seg.id)) == 3
+    assert db.get_segment(conn, seg.id).status == "approved"
 
 
 def test_invalid_status_and_missing_segment(conn):
