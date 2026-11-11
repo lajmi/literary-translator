@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Literal
 
 from engine.translator.segmenter import Segment as SourceSegment
+from engine.translator.segmenter import classify
 
 Status = Literal["pending", "machine_draft", "edited", "approved", "failed"]
 STATUSES: tuple[Status, ...] = ("pending", "machine_draft", "edited", "approved", "failed")
@@ -198,6 +199,12 @@ MIGRATIONS: list[str] = [
     WHEN NEW.source NOT IN ('user', 'model')
     BEGIN SELECT RAISE(ABORT, 'invalid revision source'); END;
     """,
+    # 6 — soft delete: deleted chapters/segments are hidden everywhere but kept,
+    # with their revisions (training data for Phase 5).
+    """
+    ALTER TABLE chapters ADD COLUMN deleted_at TEXT;
+    ALTER TABLE segments ADD COLUMN deleted_at TEXT;
+    """,
 ]
 
 
@@ -344,7 +351,8 @@ def create_chapter(
 
 def get_chapter(conn: sqlite3.Connection, chapter_id: int) -> Chapter | None:
     row = conn.execute(
-        "SELECT id, project_id, position, title FROM chapters WHERE id = ?", (chapter_id,)
+        "SELECT id, project_id, position, title FROM chapters WHERE id = ? AND deleted_at IS NULL",
+        (chapter_id,),
     ).fetchone()
     return Chapter(**row) if row else None
 
@@ -354,6 +362,7 @@ def previous_chapter(conn: sqlite3.Connection, chapter_id: int) -> Chapter | Non
     row = conn.execute(
         "SELECT p.id, p.project_id, p.position, p.title FROM chapters c "
         "JOIN chapters p ON p.project_id = c.project_id AND p.position < c.position "
+        "AND p.deleted_at IS NULL "
         "WHERE c.id = ? ORDER BY p.position DESC LIMIT 1",
         (chapter_id,),
     ).fetchone()
@@ -362,7 +371,8 @@ def previous_chapter(conn: sqlite3.Connection, chapter_id: int) -> Chapter | Non
 
 def list_chapters(conn: sqlite3.Connection, project_id: int) -> list[Chapter]:
     rows = conn.execute(
-        "SELECT id, project_id, position, title FROM chapters WHERE project_id = ? "
+        "SELECT id, project_id, position, title FROM chapters "
+        "WHERE project_id = ? AND deleted_at IS NULL "
         "ORDER BY position",
         (project_id,),
     ).fetchall()
@@ -388,7 +398,7 @@ def list_segments(
     status: Status | Iterable[Status] | None = None,
 ) -> list[Segment]:
     """Segments of a chapter in order, optionally filtered by one or more statuses."""
-    sql = f"SELECT {_SEGMENT_COLS} FROM segments WHERE chapter_id = ?"
+    sql = f"SELECT {_SEGMENT_COLS} FROM segments WHERE chapter_id = ? AND deleted_at IS NULL"
     params: tuple = (chapter_id,)
     if status:
         wanted = (status,) if isinstance(status, str) else tuple(status)
@@ -400,7 +410,8 @@ def list_segments(
 
 def get_segment(conn: sqlite3.Connection, segment_id: int) -> Segment | None:
     row = conn.execute(
-        f"SELECT {_SEGMENT_COLS} FROM segments WHERE id = ?", (segment_id,)
+        f"SELECT {_SEGMENT_COLS} FROM segments WHERE id = ? AND deleted_at IS NULL",
+        (segment_id,),
     ).fetchone()
     return _segment(row) if row else None
 
@@ -563,6 +574,7 @@ class ChapterProgress:
     position: int
     title: str
     has_image: bool
+    created_at: str = ""
     total: int = 0
     counts: dict[str, int] = field(default_factory=dict)  # status -> segments
 
@@ -574,15 +586,20 @@ class ChapterProgress:
 def project_progress(conn: sqlite3.Connection, project_id: int) -> list[ChapterProgress]:
     """Per chapter, in order: number of segments by status."""
     rows = conn.execute(
-        "SELECT c.id, c.position, c.title, c.source_image, s.status, COUNT(s.id) AS n "
-        "FROM chapters c LEFT JOIN segments s ON s.chapter_id = c.id "
-        "WHERE c.project_id = ? GROUP BY c.id, s.status ORDER BY c.position",
+        "SELECT c.id, c.position, c.title, c.source_image, c.created_at, s.status, "
+        "COUNT(s.id) AS n FROM chapters c "
+        "LEFT JOIN segments s ON s.chapter_id = c.id AND s.deleted_at IS NULL "
+        "WHERE c.project_id = ? AND c.deleted_at IS NULL "
+        "GROUP BY c.id, s.status ORDER BY c.position",
         (project_id,),
     ).fetchall()
     chapters: dict[int, ChapterProgress] = {}
     for r in rows:
         ch = chapters.setdefault(
-            r["id"], ChapterProgress(r["id"], r["position"], r["title"], bool(r["source_image"]))
+            r["id"],
+            ChapterProgress(
+                r["id"], r["position"], r["title"], bool(r["source_image"]), r["created_at"]
+            ),
         )
         if r["status"] is not None:
             ch.counts[r["status"]] = r["n"]
@@ -605,7 +622,7 @@ def last_user_edit(conn: sqlite3.Connection, project_id: int | None = None) -> L
         "SELECT c.project_id, c.id AS chapter_id, c.title AS chapter_title, "
         "s.id AS segment_id, r.created_at AS at FROM revisions r "
         "JOIN segments s ON s.id = r.segment_id JOIN chapters c ON c.id = s.chapter_id "
-        "WHERE r.source = 'user'"
+        "WHERE r.source = 'user' AND s.deleted_at IS NULL AND c.deleted_at IS NULL"
     )
     params: tuple = ()
     if project_id is not None:
@@ -613,3 +630,77 @@ def last_user_edit(conn: sqlite3.Connection, project_id: int | None = None) -> L
         params = (project_id,)
     row = conn.execute(sql + " ORDER BY r.id DESC LIMIT 1", params).fetchone()
     return LastEdit(**row) if row else None
+
+
+# --- soft delete and editing a chapter's segments ----------------------------------
+
+
+def delete_chapter(conn: sqlite3.Connection, chapter_id: int) -> None:
+    """Hide a chapter everywhere. Its rows and revisions are kept (Phase 5 data)."""
+    with conn:
+        cur = conn.execute(
+            "UPDATE chapters SET deleted_at = datetime('now') WHERE id = ? AND deleted_at IS NULL",
+            (chapter_id,),
+        )
+    if cur.rowcount == 0:
+        raise KeyError(f"chapter {chapter_id} not found")
+
+
+def delete_segment(conn: sqlite3.Connection, segment_id: int) -> None:
+    """Hide a segment everywhere. Its row and revisions are kept (Phase 5 data)."""
+    with conn:
+        cur = conn.execute(
+            "UPDATE segments SET deleted_at = datetime('now'), updated_at = datetime('now') "
+            "WHERE id = ? AND deleted_at IS NULL",
+            (segment_id,),
+        )
+    if cur.rowcount == 0:
+        raise KeyError(f"segment {segment_id} not found")
+
+
+def insert_segment(
+    conn: sqlite3.Connection,
+    chapter_id: int,
+    source_text: str,
+    after_segment_id: int | None = None,
+    at_start: bool = False,
+) -> Segment:
+    """Add a pending segment to a chapter: after ``after_segment_id``, at the start,
+    or (default) at the end. Later segments move down by one position."""
+    text = source_text.strip()
+    if not text:
+        raise ValueError("source_text must not be empty")
+    with conn:
+        if at_start:
+            position = 0
+        elif after_segment_id is not None:
+            row = conn.execute(
+                "SELECT position FROM segments WHERE id = ? AND chapter_id = ? "
+                "AND deleted_at IS NULL",
+                (after_segment_id, chapter_id),
+            ).fetchone()
+            if row is None:
+                raise KeyError(f"segment {after_segment_id} not in chapter {chapter_id}")
+            position = row["position"] + 1
+        else:
+            position = conn.execute(
+                "SELECT COALESCE(MAX(position) + 1, 0) FROM segments WHERE chapter_id = ?",
+                (chapter_id,),
+            ).fetchone()[0]
+        # Shift later positions by one in two steps, so UNIQUE(chapter_id, position)
+        # never sees a duplicate (hidden segments move too, keeping the order).
+        conn.execute(
+            "UPDATE segments SET position = -position - 1 WHERE chapter_id = ? AND position >= ?",
+            (chapter_id, position),
+        )
+        conn.execute(
+            "UPDATE segments SET position = -position WHERE chapter_id = ? AND position < 0",
+            (chapter_id,),
+        )
+        cur = conn.execute(
+            "INSERT INTO segments (chapter_id, position, kind, source_text) VALUES (?, ?, ?, ?)",
+            (chapter_id, position, classify(text), text),
+        )
+    segment = get_segment(conn, cur.lastrowid)
+    assert segment is not None
+    return segment

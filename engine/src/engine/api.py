@@ -28,7 +28,7 @@ from engine.translator.ollama_client import (
     OllamaError,
     OllamaNotRunningError,
 )
-from engine.translator.segmenter import segment_chapter
+from engine.translator.segmenter import segment_chapter, segments_from_sections
 
 # The desktop app's webview origins (dev server, Tauri on Linux/macOS, Tauri on Windows).
 TAURI_ORIGINS = ["http://localhost:1420", "tauri://localhost", "http://tauri.localhost"]
@@ -61,6 +61,14 @@ class ImageImportIn(BaseModel):
     file_name: str = Field(description="Original file name, used for the default title")
     png_base64: str
     title: str | None = None
+
+
+class TextChapterIn(BaseModel):
+    """A chapter typed in the app, section by section."""
+
+    project_id: int
+    title: str = Field(min_length=1)
+    sections: list[str] = Field(min_length=1)
 
 
 class ChapterOut(BaseModel):
@@ -179,6 +187,19 @@ def create_app(
         except OllamaError as exc:
             raise HTTPException(503, str(exc)) from exc
         return store_chapter(data.project_id, data.title, stem, text, image)
+
+    @app.post("/chapters/text", status_code=201)
+    def create_text_chapter(data: TextChapterIn) -> ChapterOut:
+        """Create a chapter from text typed in the app (each section may hold
+        several paragraphs separated by blank lines)."""
+        segments = segments_from_sections(data.sections)
+        if not segments:
+            raise HTTPException(422, "the chapter has no text")
+        with open_db() as conn:
+            if db.get_project(conn, data.project_id) is None:
+                raise HTTPException(404, f"project {data.project_id} not found")
+            ch = db.create_chapter(conn, data.project_id, data.title.strip(), segments)
+        return ChapterOut(**vars(ch), segment_count=len(segments))
 
     @app.post("/chapters/import-image", status_code=201)
     async def import_image(data: ImageImportIn) -> ChapterOut:

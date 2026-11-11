@@ -5,6 +5,9 @@
     GET    /continue                       the most recently edited chapter
     PATCH  /segments/{id}                  {"final_text"?, "status"?}
     POST   /segments/{id}/translate        re-translate this segment with memory
+    DELETE /segments/{id}                  hide a segment (soft delete, history kept)
+    POST   /chapters/{id}/segments         {"source_text", "after_segment_id"?, "at_start"?}
+    DELETE /chapters/{id}                  hide a chapter (soft delete, history kept)
     GET    /segments/{id}/revisions        edit history (user and model)
     GET    /segments/{id}/context          names/terms found, style rules, suggestions
     GET    /chapters/{id}/image            original image of a screenshot chapter
@@ -21,9 +24,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Response
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from engine import db, pipeline
 from engine.config import Settings
@@ -53,6 +56,14 @@ class SegmentOut(BaseModel):
 
 def segment_out(seg: db.Segment) -> SegmentOut:
     return SegmentOut(**vars(seg))
+
+
+class SegmentIn(BaseModel):
+    """A new segment: at the end (default), after a segment, or at the start."""
+
+    source_text: str = Field(min_length=1)
+    after_segment_id: int | None = None
+    at_start: bool = False
 
 
 class SegmentPatch(BaseModel):
@@ -115,6 +126,7 @@ def register_segment_routes(
                     "counts": ch.counts,
                     "approved": ch.approved,
                     "has_image": ch.has_image,
+                    "created_at": ch.created_at,
                 }
                 for ch in chapters
             ],
@@ -198,6 +210,41 @@ def register_segment_routes(
                 conn, segment_id, result.text, client.model, result.warnings, result.gender
             )
             return segment_out(segment_or_404(conn, segment_id))
+
+    @app.delete("/chapters/{chapter_id}", status_code=204)
+    def delete_chapter(chapter_id: int) -> Response:
+        """Hide the chapter (soft delete; its history is kept for Phase 5)."""
+        with open_db() as conn:
+            try:
+                db.delete_chapter(conn, chapter_id)
+            except KeyError as exc:
+                raise HTTPException(404, f"chapter {chapter_id} not found") from exc
+        return Response(status_code=204)
+
+    @app.post("/chapters/{chapter_id}/segments", status_code=201)
+    def add_segment(chapter_id: int, data: SegmentIn) -> SegmentOut:
+        with open_db() as conn:
+            if db.get_chapter(conn, chapter_id) is None:
+                raise HTTPException(404, f"chapter {chapter_id} not found")
+            try:
+                seg = db.insert_segment(
+                    conn, chapter_id, data.source_text, data.after_segment_id, data.at_start
+                )
+            except KeyError as exc:
+                raise HTTPException(422, str(exc.args[0])) from exc
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            return segment_out(seg)
+
+    @app.delete("/segments/{segment_id}", status_code=204)
+    def delete_segment(segment_id: int) -> Response:
+        """Hide the segment (soft delete; its history is kept for Phase 5)."""
+        with open_db() as conn:
+            try:
+                db.delete_segment(conn, segment_id)
+            except KeyError as exc:
+                raise HTTPException(404, f"segment {segment_id} not found") from exc
+        return Response(status_code=204)
 
     @app.get("/segments/{segment_id}/revisions")
     def segment_revisions(segment_id: int) -> list[dict]:

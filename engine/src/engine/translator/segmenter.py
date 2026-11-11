@@ -105,6 +105,16 @@ def segment_chapter(text: str) -> list[Segment]:
     return segments
 
 
+def segments_from_sections(sections: list[str]) -> list[Segment]:
+    """Segments for a chapter typed section by section in the app: each section is
+    split into paragraphs like an imported file, in order."""
+    out: list[Segment] = []
+    for section in sections:
+        for p in split_paragraphs(section):
+            out.append(Segment(len(out), p, classify(p)))
+    return out
+
+
 def group_segments(
     segments: list[Segment],
     token_budget: int = DEFAULT_TOKEN_BUDGET,
