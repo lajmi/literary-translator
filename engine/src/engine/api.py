@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 from collections.abc import AsyncIterator, Iterator
 from contextlib import closing, contextmanager
@@ -9,13 +11,16 @@ from pathlib import Path
 
 import httpx
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from engine import db, ocr, pipeline
 from engine.api_memory import register_memory_routes
+from engine.api_segments import SegmentOut, images_dir, register_segment_routes, segment_out
 from engine.config import Settings
 from engine.fileio import ImageError, UnsupportedFileError, is_png, load_chapter
+from engine.fileio.png import png_info
 from engine.memory.postchapter import after_chapter
 from engine.translator.ollama_client import (
     ModelNotFoundError,
@@ -25,34 +30,37 @@ from engine.translator.ollama_client import (
 )
 from engine.translator.segmenter import segment_chapter
 
+# The desktop app's webview origins (dev server, Tauri on Linux/macOS, Tauri on Windows).
+TAURI_ORIGINS = ["http://localhost:1420", "tauri://localhost", "http://tauri.localhost"]
+
 
 class ProjectIn(BaseModel):
     title: str = Field(min_length=1)
+    original_title: str = ""
+    author: str = ""
 
 
 class ProjectOut(BaseModel):
     id: int
     title: str
     created_at: str
+    original_title: str = ""
+    author: str = ""
 
 
 class ImportIn(BaseModel):
     project_id: int
-    path: str = Field(description="Absolute path to a local .txt or .docx file")
+    path: str = Field(description="Absolute path to a local .txt, .docx or .png file")
     title: str | None = None
 
 
-class SegmentOut(BaseModel):
-    id: int
-    position: int
-    kind: str
-    source_text: str
-    machine_text: str | None
-    final_text: str | None
-    status: str
-    error: str | None = None
-    glossary_warning: list[str] | None = None  # approved names/terms missing in machine_text
-    gender_warning: list[str] | None = None  # characters with a wrong-gender form
+class ImageImportIn(BaseModel):
+    """An image already converted to PNG by the app (e.g. from JPG/WebP)."""
+
+    project_id: int
+    file_name: str = Field(description="Original file name, used for the default title")
+    png_base64: str
+    title: str | None = None
 
 
 class ChapterOut(BaseModel):
@@ -61,6 +69,7 @@ class ChapterOut(BaseModel):
     position: int
     title: str
     segment_count: int
+    has_image: bool = False
 
 
 class ChapterDetail(ChapterOut):
@@ -73,6 +82,16 @@ def create_app(
     """Build the app. ``transport`` lets tests mock Ollama."""
     settings = settings or Settings.load()
     app = FastAPI(title="literary-translator engine", version="0.1.0")
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=TAURI_ORIGINS,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    @app.get("/", include_in_schema=False)
+    def root() -> RedirectResponse:
+        return RedirectResponse("/docs")
 
     @contextmanager
     def open_db() -> Iterator:
@@ -106,17 +125,39 @@ def create_app(
     @app.post("/projects", status_code=201)
     def create_project(data: ProjectIn) -> ProjectOut:
         with open_db() as conn:
-            p = db.create_project(conn, data.title)
-        return ProjectOut(id=p.id, title=p.title, created_at=p.created_at)
+            p = db.create_project(conn, data.title, data.original_title, data.author)
+        return ProjectOut(**vars(p))
+
+    def store_chapter(
+        project_id: int, title: str | None, stem: str, text: str, image: bytes | None
+    ) -> ChapterOut:
+        segments = segment_chapter(text)
+        if not segments:
+            raise HTTPException(400, "File contains no text")
+        # Title: explicit > detected heading > file name.
+        default_title = segments[0].text if segments[0].kind == "heading" else stem
+        with open_db() as conn:
+            if db.get_project(conn, project_id) is None:
+                raise HTTPException(404, f"project {project_id} not found")
+            ch = db.create_chapter(conn, project_id, title or default_title, segments)
+            if image is not None:  # keep the original for "show original image"
+                folder = images_dir(settings)
+                folder.mkdir(parents=True, exist_ok=True)
+                name = f"chapter-{ch.id}.png"
+                (folder / name).write_bytes(image)
+                db.set_chapter_image(conn, ch.id, name)
+        return ChapterOut(**vars(ch), segment_count=len(segments), has_image=image is not None)
 
     @app.post("/chapters/import", status_code=201)
     async def import_chapter(data: ImportIn) -> ChapterOut:
         """Import .txt/.docx, or a .png read by the vision model (tall images tiled)."""
         path = Path(data.path)
+        image = None
         try:
             if is_png(path):
                 client = ocr.vision_client(settings, transport=transport)
                 stem, text = await ocr.load_png_chapter(path, client)
+                image = path.read_bytes()
             else:
                 stem, text = load_chapter(path)
         except FileNotFoundError as exc:
@@ -125,16 +166,23 @@ def create_app(
             raise HTTPException(415, str(exc)) from exc
         except OllamaError as exc:
             raise HTTPException(503, str(exc)) from exc
-        segments = segment_chapter(text)
-        # Title: explicit > detected heading > file name.
-        default_title = segments[0].text if segments and segments[0].kind == "heading" else stem
-        if not segments:
-            raise HTTPException(400, "File contains no text")
-        with open_db() as conn:
-            if db.get_project(conn, data.project_id) is None:
-                raise HTTPException(404, f"project {data.project_id} not found")
-            ch = db.create_chapter(conn, data.project_id, data.title or default_title, segments)
-        return ChapterOut(**vars(ch), segment_count=len(segments))
+        return store_chapter(data.project_id, data.title, stem, text, image)
+
+    @app.post("/chapters/import-image", status_code=201)
+    async def import_image(data: ImageImportIn) -> ChapterOut:
+        """Import an image the app has converted to PNG (JPG/WebP are decoded by the
+        webview, so the engine needs no image library)."""
+        try:
+            png = base64.b64decode(data.png_base64, validate=True)
+            png_info(png)
+            client = ocr.vision_client(settings, transport=transport)
+            await client.check()
+            text = await ocr.transcribe_png(client, png)
+        except (binascii.Error, ImageError) as exc:
+            raise HTTPException(415, f"not a valid PNG: {exc}") from exc
+        except OllamaError as exc:
+            raise HTTPException(503, str(exc)) from exc
+        return store_chapter(data.project_id, data.title, Path(data.file_name).stem, text, png)
 
     @app.get("/chapters/{chapter_id}")
     def get_chapter(chapter_id: int) -> ChapterDetail:
@@ -143,12 +191,12 @@ def create_app(
             if ch is None:
                 raise HTTPException(404, f"chapter {chapter_id} not found")
             segs = db.list_segments(conn, chapter_id)
+            has_image = db.chapter_image(conn, chapter_id) is not None
         return ChapterDetail(
             **vars(ch),
             segment_count=len(segs),
-            segments=[
-                SegmentOut(**{k: v for k, v in vars(s).items() if k != "chapter_id"}) for s in segs
-            ],
+            has_image=has_image,
+            segments=[segment_out(s) for s in segs],
         )
 
     @app.post("/chapters/{chapter_id}/translate")
@@ -202,4 +250,5 @@ def create_app(
         return StreamingResponse(events(), media_type="application/x-ndjson")
 
     register_memory_routes(app, open_db, ollama, settings)
+    register_segment_routes(app, open_db, ollama, settings)
     return app
