@@ -190,3 +190,16 @@ def test_create_project_with_metadata(env):
     r = c.post("/projects", json={"title": "كبرياء وتحامل", "original_title": "Pride and Prejudice",
                                   "author": "Jane Austen"})  # fmt: skip
     assert r.status_code == 201 and r.json()["author"] == "Jane Austen"
+
+
+def test_export_csv_to_path_and_settings(env, tmp_path):
+    c, _, pid, _, dbp = env
+    out = tmp_path / "out" / "chars.csv"
+    r = c.post(f"/projects/{pid}/memory/characters/export", json={"path": str(out)})
+    assert r.json()["rows"] == 2 and out.read_bytes().startswith(b"\xef\xbb\xbf")
+    assert (
+        c.post("/memory/global/style/export", json={"path": str(tmp_path / "s.csv")}).json()["rows"]
+        == 1
+    )
+    s = c.get("/settings").json()
+    assert s["model"] == "gemma3:12b" and s["db_path"] == str(dbp)

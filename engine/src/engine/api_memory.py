@@ -6,6 +6,7 @@
     /projects/{pid}/memory/{kind}                       GET (?status, ?effective), POST
     /projects/{pid}/memory/{kind}/export.csv            GET
     /projects/{pid}/memory/{kind}/import                POST {"path": "..."}
+    /projects/{pid}/memory/{kind}/export                POST {"path": "..."} (write CSV there)
     /projects/{pid}/memory/{kind}/{entry_id}            PATCH, DELETE
     /memory/global/{phrasebook|style}[...]              same, for the global scope
     /chapters/{id}/context?batch=&batch_size=           GET  (what translate would inject)
@@ -123,6 +124,17 @@ def register_memory_routes(
             headers={"Content-Disposition": f'attachment; filename="{name}"'},
         )
 
+    def export_to(kind: str, scope: int | None, body: PathIn) -> dict:
+        """Write the CSV to a path chosen in the app's save dialog."""
+        with open_db() as conn:
+            if scope is not None:
+                project_or_404(conn, scope)
+            try:
+                n = csvio.export_csv(conn, kind, scope, Path(body.path))
+            except OSError as exc:
+                raise HTTPException(400, f"cannot write {body.path}: {exc}") from exc
+        return {"rows": n, "path": body.path}
+
     def import_(kind: str, scope: int | None, body: PathIn) -> dict:
         with open_db() as conn:
             if scope is not None:
@@ -184,6 +196,10 @@ def register_memory_routes(
     def project_export(pid: int, kind: Kind) -> Response:
         return export(kind, pid)
 
+    @app.post("/projects/{pid}/memory/{kind}/export")
+    def project_export_to(pid: int, kind: Kind, body: PathIn) -> dict:
+        return export_to(kind, pid, body)
+
     @app.post("/projects/{pid}/memory/{kind}/import")
     def project_import(pid: int, kind: Kind, body: PathIn) -> dict:
         return import_(kind, pid, body)
@@ -211,6 +227,10 @@ def register_memory_routes(
     @app.get("/memory/global/{kind}/export.csv")
     def global_export(kind: GlobalKind) -> Response:
         return export(kind, None)
+
+    @app.post("/memory/global/{kind}/export")
+    def global_export_to(kind: GlobalKind, body: PathIn) -> dict:
+        return export_to(kind, None, body)
 
     @app.post("/memory/global/{kind}/import")
     def global_import(kind: GlobalKind, body: PathIn) -> dict:

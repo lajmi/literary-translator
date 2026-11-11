@@ -122,6 +122,18 @@ def create_app(
             body |= {"status": "error", "model_available": False, "detail": str(exc)}
         return JSONResponse(body, status_code=200 if body["status"] == "ok" else 503)
 
+    @app.get("/settings")
+    def effective_settings() -> dict:
+        """Read-only view of the effective configuration (Settings screen)."""
+        return {
+            "model": settings.model,
+            "vision_model": settings.vision_model,
+            "num_ctx": settings.num_ctx,
+            "context_budget": settings.context_budget,
+            "ollama_url": settings.ollama_url,
+            "db_path": str(settings.resolved_db_path),
+        }
+
     @app.post("/projects", status_code=201)
     def create_project(data: ProjectIn) -> ProjectOut:
         with open_db() as conn:
