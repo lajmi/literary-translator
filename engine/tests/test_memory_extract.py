@@ -210,3 +210,10 @@ def test_translate_runs_extraction_when_chapter_complete(tmp_path, monkeypatch, 
     assert "Updating novel memory" in err
     assert "Suggestions skipped" in err  # the fake translator doesn't speak JSON
     assert len(fake.requests) == 1 + 2  # translation batch + JSON request and its retry
+
+
+def test_plural_of_known_entry_is_not_suggested():
+    """Found in real use: "Aspects" was suggested although "Aspect" was approved."""
+    texts = ["His Aspects are useful. All Aspects matter.", "Two Witches came. The Witches left."]
+    names = {c.name for c in find_candidates(texts, known=["Aspect", "Witch"])}
+    assert "Aspects" not in names and "Witches" not in names

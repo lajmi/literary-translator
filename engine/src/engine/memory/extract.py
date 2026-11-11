@@ -134,7 +134,11 @@ def find_candidates(texts: Iterable[str], known: Iterable[str]) -> list[Candidat
     def get(name: str) -> Candidate | None:
         name = _clean(name)
         words = name.split()
-        if not name or name.casefold() in known_cf or all(w in STOPWORDS for w in words):
+        if not name or all(w in STOPWORDS for w in words):
+            return None
+        cf = name.casefold()
+        # known already, also as a plural of a known entry ("Aspects" when "Aspect" exists)
+        if cf in known_cf or (cf.endswith("s") and (cf[:-1] in known_cf or cf[:-2] in known_cf)):
             return None
         key = name.casefold()
         if key not in found:
