@@ -102,7 +102,7 @@ export default function SegmentRow(p: RowProps) {
   const { seg } = p;
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (p.selected) ref.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    if (p.selected) ref.current?.scrollIntoView({ block: "center" });
   }, [p.selected]);
   const text = displayed(seg);
   const isHeading = seg.kind === "heading";

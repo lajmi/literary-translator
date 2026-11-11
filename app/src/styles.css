@@ -422,8 +422,7 @@ h2 {
 .bar > div {
   height: 100%;
   background: var(--primary);
-  border-radius: 99px;
-  margin-inline-start: auto;
+  border-radius: 99px; /* in RTL a block starts at the right, like the design */
 }
 .pcard .meta {
   font-size: 12.5px;
@@ -530,6 +529,10 @@ h2 {
 .topbar h3 {
   margin: 0;
   font-size: 17px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 280px;
 }
 .topbar .spacer {
   flex: 1;
@@ -736,6 +739,10 @@ h2 {
   font-family: var(--font-ar);
   color: var(--primary);
   font-size: 19px;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
 }
 .tabs {
   display: flex;

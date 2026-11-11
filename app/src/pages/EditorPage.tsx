@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Navigate, useNavigate, useParams } from "react-router";
+import { Navigate, useNavigate, useParams, useSearchParams } from "react-router";
 import {
   displayed,
   get,
@@ -30,7 +30,13 @@ export function EditorIndex() {
   const cont = useQuery({ queryKey: ["continue"], queryFn: () => get<ContinueInfo | null>("/continue") });
   const projects = useProjects();
   if (cont.isLoading || projects.isLoading) return <div className="empty">…</div>;
-  if (cont.data) return <Navigate to={`/editor/${cont.data.project_id}/${cont.data.chapter_id}`} replace />;
+  if (cont.data)
+    return (
+      <Navigate
+        to={`/editor/${cont.data.project_id}/${cont.data.chapter_id}?s=${cont.data.segment_id}`}
+        replace
+      />
+    );
   const p = projects.data?.[0];
   if (!p) return <div className="empty">لا مشاريع بعد. أنشئ مشروعاً واستورد فصلاً من صفحة المشاريع.</div>;
   return <Navigate to={p.chapters[0] ? `/editor/${p.id}/${p.chapters[0].id}` : "/"} replace />;
@@ -77,7 +83,7 @@ function ChapterColumn({ project, chapterId }: { project?: ProjectSummary; chapt
               className={`chapter-item ${c.id === chapterId ? "active" : ""}`}
               onClick={() => navigate(`/editor/${project!.id}/${c.id}`)}
             >
-              <span>{c.title}</span>
+              <span dir="auto">{c.title}</span>
               <span className="count">
                 {translated ? `${c.counts.approved ?? 0}/${c.total}` : "لم يُترجم"}
               </span>
@@ -91,6 +97,8 @@ function ChapterColumn({ project, chapterId }: { project?: ProjectSummary; chapt
 
 export default function EditorPage() {
   const params = useParams();
+  const [search] = useSearchParams();
+  const wanted = Number(search.get("s")) || undefined; // ?s=<segment id> deep link
   const projectId = Number(params.projectId);
   const chapterId = Number(params.chapterId);
   const qc = useQueryClient();
@@ -125,8 +133,9 @@ export default function EditorPage() {
     return () => abort.current?.abort();
   }, [chapterId]);
   useEffect(() => {
-    if (selected === undefined && segments.length) setSelected(segments[0].id);
-  }, [segments, selected]);
+    if (selected === undefined && segments.length)
+      setSelected(segments.some((s) => s.id === wanted) ? wanted : segments[0].id);
+  }, [segments, selected, wanted]);
 
   const revisions = useRevisions(selected);
   const alternatives = useMemo(() => {
@@ -264,7 +273,7 @@ export default function EditorPage() {
           </div>
         )}
         <div className="topbar">
-          <h3>{chapter.data?.title ?? "…"}</h3>
+          <h3 dir="auto">{chapter.data?.title ?? "…"}</h3>
           {saveChip}
           <span className="chip ltr">{health.data?.model || "—"} · local</span>
           {progress && (

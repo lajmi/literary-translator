@@ -24,13 +24,24 @@ function byline(p: { original_title: string; author: string }) {
   return [p.original_title, p.author].filter(Boolean).join(" · ");
 }
 
-function footer(p: ProjectSummary): string {
+/** Card footer. Chapter titles may be English: <bdi> keeps them from scrambling the Arabic. */
+function footer(p: ProjectSummary): React.ReactNode {
   const total = p.chapters_total;
   if (p.status === "new") return total ? `${chapters(total)} · لم تبدأ بعد` : "لا فصول بعد";
   const next = p.chapters.find((c) => !c.approved);
   if (p.status === "paused")
-    return `${p.chapters_approved} من ${total} معتمد${next ? ` · التالي: ${next.title}` : ""}`;
-  return `${next ? `${next.title} قيد المراجعة · ` : ""}${chapters(total)}`;
+    return (
+      <>
+        {p.chapters_approved} من {total} معتمد
+        {next && <> · التالي: <bdi>{next.title}</bdi></>}
+      </>
+    );
+  return (
+    <>
+      {next && <><bdi>{next.title}</bdi> قيد المراجعة · </>}
+      {chapters(total)}
+    </>
+  );
 }
 
 function ContinueCard({ info, onOpen }: { info: ContinueInfo; onOpen: () => void }) {
@@ -44,7 +55,7 @@ function ContinueCard({ info, onOpen }: { info: ContinueInfo; onOpen: () => void
         <div className="title">{info.project_title}</div>
         {byline(info) && <div className="byline ltr" style={{ textAlign: "right" }}>{byline(info)}</div>}
         <div className="meta">
-          {info.chapter_title} · اعتمدتَ {info.segments_approved} من {segments(info.segments_total)} ·
+          <bdi>{info.chapter_title}</bdi> · اعتمدتَ {info.segments_approved} من {segments(info.segments_total)} ·
           آخر جلسة {relativeDay(info.at)}
         </div>
       </div>
@@ -166,7 +177,9 @@ export default function ProjectsPage() {
       {cont.data && (
         <ContinueCard
           info={cont.data}
-          onOpen={() => navigate(`/editor/${cont.data!.project_id}/${cont.data!.chapter_id}`)}
+          onOpen={() =>
+            navigate(`/editor/${cont.data!.project_id}/${cont.data!.chapter_id}?s=${cont.data!.segment_id}`)
+          }
         />
       )}
 

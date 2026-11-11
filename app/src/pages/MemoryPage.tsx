@@ -206,8 +206,8 @@ export default function MemoryPage() {
 
   if (!project) return <div className="empty">{projects.isLoading ? "…" : "المشروع غير موجود."}</div>;
   const chapterNo = (id: number | null) => {
-    const c = project.chapters.find((x) => x.id === id);
-    return c ? `ف ${c.position + 1}` : "—";
+    const i = project.chapters.findIndex((x) => x.id === id); // order in the novel
+    return i >= 0 ? `ف ${i + 1}` : "—";
   };
   const approvedChars = chars.data?.filter((c) => c.status === "approved") ?? [];
   const approvedTerms = terms.data?.filter((t) => t.status === "approved") ?? [];
@@ -241,20 +241,16 @@ export default function MemoryPage() {
     <div className="page" style={{ maxWidth: 1240 }}>
       <div className="page-head">
         <div>
-          <div className="toolbar">
-            <span className="breadcrumb">{project.title}</span>
-            {(projects.data?.length ?? 0) > 1 && (
-              <select
-                value={projectId}
-                onChange={(e) => navigate(`/memory/${e.target.value}`)}
-                style={{ border: 0, background: "transparent", color: "var(--muted)" }}
-              >
-                {projects.data!.map((p) => (
-                  <option key={p.id} value={p.id}>{p.title}</option>
-                ))}
-              </select>
-            )}
-          </div>
+          <select
+            className="breadcrumb"
+            value={projectId}
+            onChange={(e) => navigate(`/memory/${e.target.value}`)}
+            title="تبديل الرواية"
+          >
+            {projects.data!.map((p) => (
+              <option key={p.id} value={p.id}>{p.title}</option>
+            ))}
+          </select>
           <h1>ذاكرة الرواية</h1>
           <p className="sub">ما يعرفه المترجم عن هذه الرواية، ويستعمله في كل فصل جديد.</p>
         </div>
