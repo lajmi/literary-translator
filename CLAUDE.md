@@ -187,6 +187,9 @@ The CLI forces UTF-8 output itself.
 | POST | `/segments/{id}/translate` | re-translate one segment with memory (replaces the displayed text; previous text kept in revisions) |
 | GET | `/segments/{id}/revisions`, `/segments/{id}/context` | edit history; names/terms found, style rules, suggestions |
 | GET | `/settings` | read-only effective settings |
+| POST | `/chapters/text` | `{"project_id", "title", "sections": [...]}`: chapter typed in the app (sections with blank lines are split into paragraphs) |
+| DELETE | `/chapters/{id}`, `/segments/{id}` | soft delete (see below) |
+| POST | `/chapters/{id}/segments` | `{"source_text", "after_segment_id"?, "at_start"?}`: insert a pending segment (default: at the end) |
 | … | `/projects/{id}/memory/...`, `/memory/global/...` | novel memory (see `api_memory.py`; CSV `import`/`export` take a path) |
 
 CORS allows only the Tauri origins (`http://localhost:1420`, `tauri://localhost`,
@@ -196,6 +199,12 @@ CORS allows only the Tauri origins (`http://localhost:1420`, `tauri://localhost`
 text writes a row: `before`, `after`, `source` (`user` | `model`), `model`, `created_at`.
 Human edits are recorded when the text actually changes; machine drafts and one-segment
 re-translations are recorded with the model name.
+
+**Deleting is a soft delete (migration 6).** `chapters.deleted_at` / `segments.deleted_at`
+hide a chapter or segment from every query: chapter views, progress, translation,
+"continue", and the previous-chapter summary. The rows and their revisions stay for
+Phase 5, so any new query on chapters or segments must filter `deleted_at IS NULL`.
+Inserting a segment shifts later positions, hidden ones included, so the order is kept.
 
 ### Tests and lint (from `engine/`)
 
@@ -220,7 +229,8 @@ npm run build           # type-check + build the frontend only (what CI runs)
 The app is the Arabic RTL UI from the approved design (`مترجم أدبي — تصميم الواجهة.pdf`):
 - `src/config.ts` is the only place that knows the engine URL (Phase 7: sidecar).
 - `src/api.ts` has typed API calls and the NDJSON stream reader.
-- Pages: `ProjectsPage` (dashboard), `EditorPage` (+ `editor/SegmentRow`, `SidePanel`,
+- Pages: `ProjectsPage` (dashboard; a card opens `ProjectPage`, the chapter table with
+  date added, status, delete, "add chapter by typing" and "upload file"), `EditorPage` (+ `editor/SegmentRow`, `SidePanel`,
   `HistoryModal`), `MemoryPage` (+ `memory/EntryForm`), `SettingsPage`.
 - **No data loss:** `lib/saveQueue.ts` applies edits optimistically and persists them in
   localStorage until PATCH succeeds. Network errors and 5xx retry every 3 s; the editor

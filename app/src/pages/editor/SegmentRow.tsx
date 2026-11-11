@@ -150,7 +150,7 @@ export default function SegmentRow(p: RowProps) {
               <button className="btn small" onClick={p.onRetranslate}>
                 <RefreshIcon /> إعادة الترجمة
               </button>
-              {seg.status !== "approved" && (
+              {seg.status !== "approved" && text && (
                 <button className="btn primary small" onClick={() => p.onApprove()}>
                   <CheckIcon /> اعتماد
                 </button>
