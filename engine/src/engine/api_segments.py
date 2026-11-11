@@ -5,9 +5,14 @@
     GET    /continue                       the most recently edited chapter
     PATCH  /segments/{id}                  {"final_text"?, "status"?}
     POST   /segments/{id}/translate        re-translate this segment with memory
-    DELETE /segments/{id}                  hide a segment (soft delete, history kept)
-    POST   /chapters/{id}/segments         {"source_text", "after_segment_id"?, "at_start"?}
-    DELETE /chapters/{id}                  hide a chapter (soft delete, history kept)
+    DELETE /segments/{id}                  remove a segment, renumber, "deleted" revision
+    POST   /chapters/{id}/segments         insert {"source_text", "after_segment_id" (null:
+                                            top), "final_text"?}
+    DELETE /chapters/{id}                  move a chapter to the trash (history kept)
+    POST   /chapters/{id}/restore          take it out of the trash
+    POST   /segments/{id}/restore          undo a segment delete
+    GET    /projects/{id}/chapters         chapter table; GET /projects/{id}/trash
+    GET    /chapters/{id}/sources[/{n}/image]  pages a chapter was imported from
     GET    /segments/{id}/revisions        edit history (user and model)
     GET    /segments/{id}/context          names/terms found, style rules, suggestions
     GET    /chapters/{id}/image            original image of a screenshot chapter
@@ -21,7 +26,6 @@ from __future__ import annotations
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Response
@@ -30,6 +34,7 @@ from pydantic import BaseModel, Field
 
 from engine import db, pipeline
 from engine.config import Settings
+from engine.importing import images_dir
 from engine.memory import store
 from engine.memory.context import find_matches, load_memory
 from engine.memory.matching import count_name, count_term
@@ -59,21 +64,17 @@ def segment_out(seg: db.Segment) -> SegmentOut:
 
 
 class SegmentIn(BaseModel):
-    """A new segment: at the end (default), after a segment, or at the start."""
+    """A new segment after ``after_segment_id`` (null: at the top of the chapter);
+    with ``final_text`` it starts as the user's own translation."""
 
     source_text: str = Field(min_length=1)
     after_segment_id: int | None = None
-    at_start: bool = False
+    final_text: str | None = None
 
 
 class SegmentPatch(BaseModel):
     final_text: str | None = None
     status: EditableStatus | None = None
-
-
-def images_dir(settings: Settings) -> Path:
-    """Copies of the original images of screenshot chapters, next to the database."""
-    return settings.resolved_db_path.parent / "images"
 
 
 def project_status(progress: list[db.ChapterProgress], last_edit: db.LastEdit | None) -> str:
@@ -228,7 +229,7 @@ def register_segment_routes(
                 raise HTTPException(404, f"chapter {chapter_id} not found")
             try:
                 seg = db.insert_segment(
-                    conn, chapter_id, data.source_text, data.after_segment_id, data.at_start
+                    conn, chapter_id, data.source_text, data.after_segment_id, data.final_text
                 )
             except KeyError as exc:
                 raise HTTPException(422, str(exc.args[0])) from exc
@@ -238,13 +239,76 @@ def register_segment_routes(
 
     @app.delete("/segments/{segment_id}", status_code=204)
     def delete_segment(segment_id: int) -> Response:
-        """Hide the segment (soft delete; its history is kept for Phase 5)."""
+        """Remove the segment and renumber the chapter; a "deleted" revision keeps its
+        source and translation (undo: POST /segments/{id}/restore)."""
         with open_db() as conn:
             try:
                 db.delete_segment(conn, segment_id)
             except KeyError as exc:
                 raise HTTPException(404, f"segment {segment_id} not found") from exc
         return Response(status_code=204)
+
+    @app.post("/segments/{segment_id}/restore")
+    def restore_segment(segment_id: int) -> SegmentOut:
+        with open_db() as conn:
+            try:
+                return segment_out(db.restore_segment(conn, segment_id))
+            except KeyError as exc:
+                raise HTTPException(404, f"no deleted segment {segment_id}") from exc
+
+    @app.get("/projects/{project_id}/chapters")
+    def chapter_table(project_id: int) -> list[dict]:
+        """The project's chapters in order: number, title, source type, pages,
+        segment counts by status, created_at, updated_at (deleted ones excluded)."""
+        with open_db() as conn:
+            if db.get_project(conn, project_id) is None:
+                raise HTTPException(404, f"project {project_id} not found")
+            return [vars(r) for r in db.list_chapter_rows(conn, project_id)]
+
+    @app.get("/projects/{project_id}/trash")
+    def trash(project_id: int) -> list[dict]:
+        with open_db() as conn:
+            if db.get_project(conn, project_id) is None:
+                raise HTTPException(404, f"project {project_id} not found")
+            return [vars(t) for t in db.list_trash(conn, project_id)]
+
+    @app.post("/chapters/{chapter_id}/restore")
+    def restore_chapter(chapter_id: int) -> dict:
+        with open_db() as conn:
+            try:
+                ch = db.restore_chapter(conn, chapter_id)
+            except KeyError as exc:
+                raise HTTPException(404, str(exc.args[0])) from exc
+        return vars(ch)
+
+    @app.get("/chapters/{chapter_id}/sources")
+    def sources(chapter_id: int) -> list[dict]:
+        """Pages the chapter was imported from (has_image: an original page can be shown)."""
+        with open_db() as conn:
+            if db.get_chapter(conn, chapter_id) is None:
+                raise HTTPException(404, f"chapter {chapter_id} not found")
+            return [
+                {
+                    "page_no": p.page_no,
+                    "original_name": p.original_name,
+                    "method": p.method,
+                    "has_image": p.file_name is not None,
+                }
+                for p in db.chapter_sources(conn, chapter_id)
+            ]
+
+    @app.get("/chapters/{chapter_id}/sources/{page_no}/image")
+    def source_image(chapter_id: int, page_no: int) -> FileResponse:
+        with open_db() as conn:
+            if db.get_chapter(conn, chapter_id) is None:
+                raise HTTPException(404, f"chapter {chapter_id} not found")
+            page = next(
+                (p for p in db.chapter_sources(conn, chapter_id) if p.page_no == page_no), None
+            )
+        path = images_dir(settings) / page.file_name if page and page.file_name else None
+        if path is None or not path.is_file():
+            raise HTTPException(404, "no image for this page")
+        return FileResponse(path, media_type="image/png")
 
     @app.get("/segments/{segment_id}/revisions")
     def segment_revisions(segment_id: int) -> list[dict]:

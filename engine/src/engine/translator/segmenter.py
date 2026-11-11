@@ -106,12 +106,20 @@ def segment_chapter(text: str) -> list[Segment]:
 
 
 def segments_from_sections(sections: list[str]) -> list[Segment]:
-    """Segments for a chapter typed section by section in the app: each section is
-    split into paragraphs like an imported file, in order."""
+    """Segments for a chapter typed in the app.
+
+    Exactly one section holding blank-line-separated paragraphs (a pasted chapter)
+    goes through the segmenter like an imported file. Otherwise each non-empty
+    section is one segment (hard line breaks inside it are unwrapped); dialogue
+    and narration are still classified.
+    """
+    filled = [s for s in sections if s.strip()]
+    if len(filled) == 1 and _BLANK_LINE_RE.search(filled[0].strip()):
+        return segment_chapter(filled[0])
     out: list[Segment] = []
-    for section in sections:
-        for p in split_paragraphs(section):
-            out.append(Segment(len(out), p, classify(p)))
+    for section in filled:
+        text = " ".join(line.strip() for line in section.splitlines() if line.strip())
+        out.append(Segment(len(out), text, classify(text)))
     return out
 
 

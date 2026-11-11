@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -205,6 +206,41 @@ MIGRATIONS: list[str] = [
     ALTER TABLE chapters ADD COLUMN deleted_at TEXT;
     ALTER TABLE segments ADD COLUMN deleted_at TEXT;
     """,
+    # 7 — chapter management: source type, last change, trash purge; per-page
+    # sources (images, PDF pages); deleted segments leave the ordering (their
+    # place is remembered for undo); revisions record deletes/restores.
+    """
+    ALTER TABLE chapters ADD COLUMN source_type TEXT;  -- text|txt|docx|epub|pdf|image|mixed
+    ALTER TABLE chapters ADD COLUMN updated_at TEXT;
+    ALTER TABLE chapters ADD COLUMN purged_at TEXT;    -- left the trash; rows kept (Phase 5)
+    UPDATE chapters SET source_type = 'image' WHERE source_image IS NOT NULL;
+    UPDATE chapters SET updated_at = COALESCE(
+        (SELECT MAX(s.updated_at) FROM segments s WHERE s.chapter_id = chapters.id), created_at);
+
+    CREATE TABLE chapter_sources (
+        id            INTEGER PRIMARY KEY,
+        chapter_id    INTEGER NOT NULL REFERENCES chapters(id) ON DELETE CASCADE,
+        page_no       INTEGER NOT NULL,          -- 1-based, in reading order
+        original_name TEXT NOT NULL DEFAULT '',  -- file the page came from
+        file_name     TEXT,                      -- page image in <data dir>/images, if any
+        method        TEXT NOT NULL,             -- text (extracted) | ocr (vision model)
+        UNIQUE (chapter_id, page_no)
+    );
+    INSERT INTO chapter_sources (chapter_id, page_no, file_name, method)
+        SELECT id, 1, source_image, 'ocr' FROM chapters WHERE source_image IS NOT NULL;
+
+    ALTER TABLE segments ADD COLUMN deleted_position INTEGER;
+    -- hidden segments move out of the ordering (position = -id; ids < 1e9)
+    UPDATE segments SET deleted_position = position, position = -id WHERE deleted_at IS NOT NULL;
+
+    ALTER TABLE revisions ADD COLUMN action TEXT NOT NULL DEFAULT 'edit';  -- edit|deleted|restored
+    ALTER TABLE revisions ADD COLUMN source_snapshot TEXT;  -- source text when deleted/restored
+
+    CREATE TRIGGER segments_touch_chapter_insert AFTER INSERT ON segments
+    BEGIN UPDATE chapters SET updated_at = datetime('now') WHERE id = NEW.chapter_id; END;
+    CREATE TRIGGER segments_touch_chapter_update AFTER UPDATE ON segments
+    BEGIN UPDATE chapters SET updated_at = datetime('now') WHERE id = NEW.chapter_id; END;
+    """,
 ]
 
 
@@ -249,6 +285,8 @@ class Revision:
     created_at: str
     source: str = "user"  # "user" (human edit) or "model" (machine translation)
     model: str | None = None
+    action: str = "edit"  # edit | deleted | restored
+    source_snapshot: str | None = None  # source text, for deleted/restored
 
 
 def connect(path: Path | str) -> sqlite3.Connection:
@@ -328,6 +366,7 @@ def create_chapter(
     project_id: int,
     title: str,
     segments: Iterable[SourceSegment],
+    source_type: str | None = None,
 ) -> Chapter:
     """Insert a chapter (appended after existing ones) with its source segments."""
     with conn:
@@ -336,8 +375,9 @@ def create_chapter(
             (project_id,),
         ).fetchone()[0]
         cur = conn.execute(
-            "INSERT INTO chapters (project_id, position, title) VALUES (?, ?, ?)",
-            (project_id, position, title),
+            "INSERT INTO chapters (project_id, position, title, source_type, updated_at) "
+            "VALUES (?, ?, ?, ?, datetime('now'))",
+            (project_id, position, title, source_type),
         )
         chapter_id = cur.lastrowid
         conn.executemany(
@@ -495,10 +535,13 @@ def _add_revision(
     after: str | None,
     source: str,
     model: str | None = None,
+    action: str = "edit",
+    source_snapshot: str | None = None,
 ) -> None:
     conn.execute(
-        "INSERT INTO revisions (segment_id, before, after, source, model) VALUES (?, ?, ?, ?, ?)",
-        (segment_id, before, after, source, model),
+        "INSERT INTO revisions (segment_id, before, after, source, model, action, source_snapshot) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (segment_id, before, after, source, model, action, source_snapshot),
     )
 
 
@@ -548,7 +591,8 @@ def replace_with_machine_text(
 
 def list_revisions(conn: sqlite3.Connection, segment_id: int) -> list[Revision]:
     rows = conn.execute(
-        "SELECT id, segment_id, before, after, created_at, source, model FROM revisions "
+        "SELECT id, segment_id, before, after, created_at, source, model, action, "
+        "source_snapshot FROM revisions "
         "WHERE segment_id = ? ORDER BY id",
         (segment_id,),
     ).fetchall()
@@ -632,11 +676,153 @@ def last_user_edit(conn: sqlite3.Connection, project_id: int | None = None) -> L
     return LastEdit(**row) if row else None
 
 
-# --- soft delete and editing a chapter's segments ----------------------------------
+# --- chapter management: trash, sources, inserting/deleting segments ---------------
+
+_SHIFT = 1_000_000_000  # temporary offset; hidden segments sit at -id (> -1e9)
+
+
+@contextmanager
+def write_transaction(conn: sqlite3.Connection) -> Iterator[None]:
+    """BEGIN IMMEDIATE: take the write lock before reading positions, so concurrent
+    inserts/deletes in the same chapter can't both use a stale position."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+    except BaseException:
+        conn.rollback()
+        raise
+    conn.commit()
+
+
+def _shift(conn: sqlite3.Connection, chapter_id: int, from_position: int, delta: int) -> None:
+    """Move visible segments at ``from_position`` and after by ``delta``. Two steps
+    through a negative range, so UNIQUE(chapter_id, position) never sees a clash."""
+    conn.execute(
+        "UPDATE segments SET position = -(position + ?) - ? "
+        "WHERE chapter_id = ? AND deleted_at IS NULL AND position >= ?",
+        (delta, _SHIFT, chapter_id, from_position),
+    )
+    conn.execute(
+        "UPDATE segments SET position = -(position + ?) "
+        "WHERE chapter_id = ? AND deleted_at IS NULL AND position <= ?",
+        (_SHIFT, chapter_id, -_SHIFT),
+    )
+
+
+def insert_segment(
+    conn: sqlite3.Connection,
+    chapter_id: int,
+    source_text: str,
+    after_segment_id: int | None = None,
+    final_text: str | None = None,
+) -> Segment:
+    """Insert a segment after ``after_segment_id`` (None: at the top) and renumber
+    the following ones, in one transaction. With ``final_text`` the segment starts
+    as a human translation ("edited", with a revision); otherwise it is pending."""
+    text = source_text.strip()
+    if not text:
+        raise ValueError("source_text must not be empty")
+    human = final_text is not None and final_text.strip() != ""
+    with write_transaction(conn):
+        if after_segment_id is None:
+            position = 0
+        else:
+            row = conn.execute(
+                "SELECT position FROM segments WHERE id = ? AND chapter_id = ? "
+                "AND deleted_at IS NULL",
+                (after_segment_id, chapter_id),
+            ).fetchone()
+            if row is None:
+                raise KeyError(f"segment {after_segment_id} not in chapter {chapter_id}")
+            position = row["position"] + 1
+        _shift(conn, chapter_id, position, +1)
+        cur = conn.execute(
+            "INSERT INTO segments (chapter_id, position, kind, source_text, final_text, status) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                chapter_id,
+                position,
+                classify(text),
+                text,
+                final_text if human else None,
+                "edited" if human else "pending",
+            ),
+        )
+        if human:
+            _add_revision(conn, cur.lastrowid, None, final_text, "user")
+    segment = get_segment(conn, cur.lastrowid)
+    assert segment is not None
+    return segment
+
+
+def delete_segment(conn: sqlite3.Connection, segment_id: int) -> None:
+    """Remove a segment from its chapter and renumber the following ones. The row
+    stays (hidden), with a revision "deleted" holding its source and translation,
+    so it can be restored."""
+    with write_transaction(conn):
+        row = conn.execute(
+            "SELECT chapter_id, position, source_text, final_text, machine_text FROM segments "
+            "WHERE id = ? AND deleted_at IS NULL",
+            (segment_id,),
+        ).fetchone()
+        if row is None:
+            raise KeyError(f"segment {segment_id} not found")
+        _add_revision(
+            conn,
+            segment_id,
+            _displayed(row),
+            None,
+            "user",
+            action="deleted",
+            source_snapshot=row["source_text"],
+        )
+        conn.execute(
+            "UPDATE segments SET deleted_at = datetime('now'), deleted_position = position, "
+            "position = -id, updated_at = datetime('now') WHERE id = ?",
+            (segment_id,),
+        )
+        _shift(conn, row["chapter_id"], row["position"] + 1, -1)
+
+
+def restore_segment(conn: sqlite3.Connection, segment_id: int) -> Segment:
+    """Undo a delete: put the segment back at its old place (or at the end if the
+    chapter got shorter meanwhile) and renumber."""
+    with write_transaction(conn):
+        row = conn.execute(
+            "SELECT chapter_id, deleted_position, source_text, final_text, machine_text "
+            "FROM segments WHERE id = ? AND deleted_at IS NOT NULL",
+            (segment_id,),
+        ).fetchone()
+        if row is None:
+            raise KeyError(f"deleted segment {segment_id} not found")
+        end = conn.execute(
+            "SELECT COALESCE(MAX(position) + 1, 0) FROM segments "
+            "WHERE chapter_id = ? AND deleted_at IS NULL",
+            (row["chapter_id"],),
+        ).fetchone()[0]
+        position = min(row["deleted_position"] or 0, end)
+        _shift(conn, row["chapter_id"], position, +1)
+        conn.execute(
+            "UPDATE segments SET deleted_at = NULL, deleted_position = NULL, position = ?, "
+            "updated_at = datetime('now') WHERE id = ?",
+            (position, segment_id),
+        )
+        _add_revision(
+            conn,
+            segment_id,
+            None,
+            _displayed(row),
+            "user",
+            action="restored",
+            source_snapshot=row["source_text"],
+        )
+    segment = get_segment(conn, segment_id)
+    assert segment is not None
+    return segment
 
 
 def delete_chapter(conn: sqlite3.Connection, chapter_id: int) -> None:
-    """Hide a chapter everywhere. Its rows and revisions are kept (Phase 5 data)."""
+    """Move a chapter to the trash (hidden everywhere; rows and revisions kept)."""
     with conn:
         cur = conn.execute(
             "UPDATE chapters SET deleted_at = datetime('now') WHERE id = ? AND deleted_at IS NULL",
@@ -646,61 +832,147 @@ def delete_chapter(conn: sqlite3.Connection, chapter_id: int) -> None:
         raise KeyError(f"chapter {chapter_id} not found")
 
 
-def delete_segment(conn: sqlite3.Connection, segment_id: int) -> None:
-    """Hide a segment everywhere. Its row and revisions are kept (Phase 5 data)."""
+def restore_chapter(conn: sqlite3.Connection, chapter_id: int) -> Chapter:
+    """Take a chapter out of the trash (not possible once purged)."""
     with conn:
         cur = conn.execute(
-            "UPDATE segments SET deleted_at = datetime('now'), updated_at = datetime('now') "
-            "WHERE id = ? AND deleted_at IS NULL",
-            (segment_id,),
-        )
-    if cur.rowcount == 0:
-        raise KeyError(f"segment {segment_id} not found")
-
-
-def insert_segment(
-    conn: sqlite3.Connection,
-    chapter_id: int,
-    source_text: str,
-    after_segment_id: int | None = None,
-    at_start: bool = False,
-) -> Segment:
-    """Add a pending segment to a chapter: after ``after_segment_id``, at the start,
-    or (default) at the end. Later segments move down by one position."""
-    text = source_text.strip()
-    if not text:
-        raise ValueError("source_text must not be empty")
-    with conn:
-        if at_start:
-            position = 0
-        elif after_segment_id is not None:
-            row = conn.execute(
-                "SELECT position FROM segments WHERE id = ? AND chapter_id = ? "
-                "AND deleted_at IS NULL",
-                (after_segment_id, chapter_id),
-            ).fetchone()
-            if row is None:
-                raise KeyError(f"segment {after_segment_id} not in chapter {chapter_id}")
-            position = row["position"] + 1
-        else:
-            position = conn.execute(
-                "SELECT COALESCE(MAX(position) + 1, 0) FROM segments WHERE chapter_id = ?",
-                (chapter_id,),
-            ).fetchone()[0]
-        # Shift later positions by one in two steps, so UNIQUE(chapter_id, position)
-        # never sees a duplicate (hidden segments move too, keeping the order).
-        conn.execute(
-            "UPDATE segments SET position = -position - 1 WHERE chapter_id = ? AND position >= ?",
-            (chapter_id, position),
-        )
-        conn.execute(
-            "UPDATE segments SET position = -position WHERE chapter_id = ? AND position < 0",
+            "UPDATE chapters SET deleted_at = NULL WHERE id = ? "
+            "AND deleted_at IS NOT NULL AND purged_at IS NULL",
             (chapter_id,),
         )
-        cur = conn.execute(
-            "INSERT INTO segments (chapter_id, position, kind, source_text) VALUES (?, ?, ?, ?)",
-            (chapter_id, position, classify(text), text),
+    if cur.rowcount == 0:
+        raise KeyError(f"chapter {chapter_id} is not in the trash")
+    chapter = get_chapter(conn, chapter_id)
+    assert chapter is not None
+    return chapter
+
+
+@dataclass(frozen=True)
+class TrashedChapter:
+    id: int
+    project_id: int
+    title: str
+    deleted_at: str
+    days_left: int
+
+
+TRASH_DAYS = 30
+
+
+def list_trash(
+    conn: sqlite3.Connection, project_id: int, days: int = TRASH_DAYS
+) -> list[TrashedChapter]:
+    rows = conn.execute(
+        "SELECT id, project_id, title, deleted_at, "
+        "CAST(ROUND(? - (julianday('now') - julianday(deleted_at))) AS INTEGER) AS days_left "
+        "FROM chapters WHERE project_id = ? AND deleted_at IS NOT NULL AND purged_at IS NULL "
+        "ORDER BY deleted_at DESC, id DESC",
+        (days, project_id),
+    ).fetchall()
+    return [TrashedChapter(**{**dict(r), "days_left": max(0, r["days_left"])}) for r in rows]
+
+
+def purge_trash(conn: sqlite3.Connection, days: int = TRASH_DAYS) -> list[str]:
+    """Empty the trash of chapters deleted more than ``days`` ago: they can no
+    longer be listed or restored, but their segments and revisions are kept as
+    learning data (Phase 5). Returns the page-image file names to delete."""
+    with conn:
+        ids = [
+            r[0]
+            for r in conn.execute(
+                "SELECT id FROM chapters WHERE deleted_at IS NOT NULL AND purged_at IS NULL "
+                "AND julianday('now') - julianday(deleted_at) > ?",
+                (days,),
+            )
+        ]
+        if not ids:
+            return []
+        marks = ",".join("?" * len(ids))
+        files = [
+            r[0]
+            for r in conn.execute(
+                f"SELECT file_name FROM chapter_sources "
+                f"WHERE file_name IS NOT NULL AND chapter_id IN ({marks})",
+                ids,
+            )
+        ]
+        conn.execute(f"UPDATE chapters SET purged_at = datetime('now') WHERE id IN ({marks})", ids)
+        conn.execute(
+            f"UPDATE chapter_sources SET file_name = NULL WHERE chapter_id IN ({marks})", ids
         )
-    segment = get_segment(conn, cur.lastrowid)
-    assert segment is not None
-    return segment
+        conn.execute(f"UPDATE chapters SET source_image = NULL WHERE id IN ({marks})", ids)
+    return files
+
+
+@dataclass(frozen=True)
+class ChapterSource:
+    page_no: int
+    original_name: str
+    file_name: str | None
+    method: str  # text (extracted) | ocr (vision model)
+
+
+def add_chapter_sources(
+    conn: sqlite3.Connection, chapter_id: int, sources: Iterable[ChapterSource]
+) -> None:
+    with conn:
+        conn.executemany(
+            "INSERT INTO chapter_sources (chapter_id, page_no, original_name, file_name, method) "
+            "VALUES (?, ?, ?, ?, ?)",
+            [(chapter_id, s.page_no, s.original_name, s.file_name, s.method) for s in sources],
+        )
+
+
+def chapter_sources(conn: sqlite3.Connection, chapter_id: int) -> list[ChapterSource]:
+    rows = conn.execute(
+        "SELECT page_no, original_name, file_name, method FROM chapter_sources "
+        "WHERE chapter_id = ? ORDER BY page_no",
+        (chapter_id,),
+    ).fetchall()
+    return [ChapterSource(**r) for r in rows]
+
+
+@dataclass(frozen=True)
+class ChapterRow:
+    """One line of a project's chapter table."""
+
+    number: int  # 1-based, in reading order
+    id: int
+    title: str
+    source_type: str | None
+    pages: int
+    total: int
+    counts: dict[str, int]
+    created_at: str
+    updated_at: str | None
+
+
+def list_chapter_rows(conn: sqlite3.Connection, project_id: int) -> list[ChapterRow]:
+    chapters = conn.execute(
+        "SELECT c.id, c.title, c.source_type, c.created_at, c.updated_at, "
+        "(SELECT COUNT(*) FROM chapter_sources cs WHERE cs.chapter_id = c.id) AS pages "
+        "FROM chapters c WHERE c.project_id = ? AND c.deleted_at IS NULL ORDER BY c.position",
+        (project_id,),
+    ).fetchall()
+    counts: dict[int, dict[str, int]] = {}
+    for r in conn.execute(
+        "SELECT s.chapter_id, s.status, COUNT(*) AS n FROM segments s "
+        "JOIN chapters c ON c.id = s.chapter_id "
+        "WHERE c.project_id = ? AND s.deleted_at IS NULL GROUP BY s.chapter_id, s.status",
+        (project_id,),
+    ):
+        counts.setdefault(r["chapter_id"], {})[r["status"]] = r["n"]
+    return [
+        ChapterRow(
+            number=i,
+            id=c["id"],
+            title=c["title"],
+            source_type=c["source_type"],
+            pages=c["pages"],
+            total=sum(counts.get(c["id"], {}).values()),
+            counts=counts.get(c["id"], {}),
+            created_at=c["created_at"],
+            updated_at=c["updated_at"],
+        )
+        for i, c in enumerate(chapters, start=1)
+    ]

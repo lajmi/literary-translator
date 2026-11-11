@@ -149,7 +149,7 @@ def test_image_upload_keeps_original(env):
     assert ch["has_image"] and ch["title"] == "Chapter 9: Shot"
     img = c.get(f"/chapters/{ch['id']}/image")
     assert img.status_code == 200 and img.content == png
-    assert (dbp.parent / "images" / f"chapter-{ch['id']}.png").read_bytes() == png
+    assert (dbp.parent / "images" / f"chapter-{ch['id']}-p1.png").read_bytes() == png
     assert c.get(f"/chapters/{ch['id']}").json()["has_image"] is True
     bad = {
         "project_id": pid,

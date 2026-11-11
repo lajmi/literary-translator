@@ -15,15 +15,16 @@ from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
-from engine import compare, db, ocr, pipeline
+from engine import compare, db, importing, ocr, pipeline
+from engine.api import purge_trash
 from engine.config import Settings, SettingsError, settings_path
-from engine.fileio import ImageError, UnsupportedFileError, is_png, load_chapter
+from engine.fileio import ImageError, UnsupportedFileError
 from engine.memory import csvio, extract, store
 from engine.memory.context import build_context, load_memory
 from engine.memory.postchapter import after_chapter
 from engine.memory.summary import SummaryError, summarize_chapter
 from engine.translator.ollama_client import OllamaClient, OllamaError
-from engine.translator.segmenter import DEFAULT_MAX_PARAGRAPHS, Segment, segment_chapter
+from engine.translator.segmenter import DEFAULT_MAX_PARAGRAPHS, Segment
 
 
 def _settings(args: argparse.Namespace) -> Settings:
@@ -66,45 +67,109 @@ def cmd_projects(args: argparse.Namespace, settings: Settings) -> int:
     return 0
 
 
-async def _ocr(path: Path, settings: Settings) -> tuple[str, str]:
-    client = ocr.vision_client(settings)
-
-    def on_tile(t: ocr.Tile) -> None:
-        where = (
-            f"tile {t.index + 1}/{t.count} (rows {t.top}-{t.bottom})" if t.count > 1 else "image"
-        )
-        print(
-            f"OCR {where}: {t.result.eval_count} tokens, {t.result.tokens_per_second:.1f} tok/s",
-            file=sys.stderr,
-            flush=True,
-        )
-
-    print(f"Reading {path.name} with {settings.vision_model}...", file=sys.stderr)
-    return await ocr.load_png_chapter(path, client, on_tile)
+def _on_tile(t: ocr.Tile) -> None:
+    where = f"tile {t.index + 1}/{t.count} (rows {t.top}-{t.bottom})" if t.count > 1 else "image"
+    print(
+        f"OCR {where}: {t.result.eval_count} tokens, {t.result.tokens_per_second:.1f} tok/s",
+        file=sys.stderr,
+        flush=True,
+    )
 
 
 def cmd_import(args: argparse.Namespace, settings: Settings) -> int:
-    path = Path(args.file)
+    """Import one or more files (natural filename order) as chapters."""
     if args.vision_model:
         settings = replace(settings, vision_model=args.vision_model)
+    items = [importing.ImportItem(Path(f).name, path=Path(f)) for f in args.files]
     try:
-        stem, text = asyncio.run(_ocr(path, settings)) if is_png(path) else load_chapter(path)
-    except (FileNotFoundError, UnsupportedFileError, ImageError, OllamaError) as exc:
+        importing.check_items(items)
+    except (FileNotFoundError, UnsupportedFileError, ImageError) as exc:
         return _die(str(exc))
-    segments = segment_chapter(text)
-    # Title: explicit > detected heading > file name.
-    default_title = segments[0].text if segments and segments[0].kind == "heading" else stem
-    if not segments:
-        return _die("file contains no text")
+
+    async def run(conn) -> tuple[list[dict], int]:
+        client = None
+        if importing.needs_vision(items):
+            client = ocr.vision_client(settings)
+            await client.check()
+            print(f"Reading images/PDF pages with {settings.vision_model}...", file=sys.stderr)
+        created: list[dict] = []
+        errors = 0
+        async for ev in importing.import_files(
+            conn,
+            args.project_id,
+            items,
+            args.mode,
+            client,
+            importing.images_dir(settings),
+            args.title,
+            on_tile=_on_tile,
+        ):
+            if ev["event"] == "file" and len(items) > 1:
+                print(f"[{ev['index']}/{ev['total']}] {ev['name']}", file=sys.stderr)
+            elif ev["event"] == "page":
+                print(f"  page {ev['page']}: {ev['method']}", file=sys.stderr)
+            elif ev["event"] == "error":
+                errors += 1
+                print(f"error: {ev['name']}: {ev['detail']}", file=sys.stderr)
+            elif ev["event"] == "chapter":
+                created.append(ev)
+        return created, errors
+
     with closing(db.connect(settings.resolved_db_path)) as conn:
         if db.get_project(conn, args.project_id) is None:
             return _die(f"project {args.project_id} not found")
-        ch = db.create_chapter(conn, args.project_id, args.title or default_title, segments)
-    kinds = Counter(s.kind for s in segments)
-    summary = f"{kinds['dialogue']} dialogue, {kinds['narration']} narration"
-    if kinds["heading"]:
-        summary += f", {kinds['heading']} heading"
-    print(f"Imported chapter {ch.id} '{ch.title}': {len(segments)} segments ({summary})")
+        try:
+            created, errors = asyncio.run(run(conn))
+        except OllamaError as exc:
+            return _die(str(exc))
+        for ch in created:
+            kinds = Counter(s.kind for s in db.list_segments(conn, ch["id"]))
+            summary = f"{kinds['dialogue']} dialogue, {kinds['narration']} narration"
+            if kinds["heading"]:
+                summary += f", {kinds['heading']} heading"
+            print(
+                f"Imported chapter {ch['id']} '{ch['title']}': "
+                f"{ch['segment_count']} segments ({summary})"
+            )
+    return 0 if created and not errors else 1
+
+
+def cmd_chapters(args: argparse.Namespace, settings: Settings) -> int:
+    with closing(db.connect(settings.resolved_db_path)) as conn:
+        try:
+            if args.action == "list":
+                if db.get_project(conn, args.project) is None:
+                    return _die(f"project {args.project} not found")
+                for r in db.list_chapter_rows(conn, args.project):
+                    done = r.counts.get("approved", 0)
+                    print(
+                        f"{r.number}\t{r.id}\t{r.title}\t{r.source_type or '-'}\t"
+                        f"{done}/{r.total} approved\tadded {r.created_at}"
+                    )
+            elif args.action == "delete":
+                db.delete_chapter(conn, args.chapter_id)
+                print(f"chapter {args.chapter_id} moved to the trash ({db.TRASH_DAYS} days)")
+            else:
+                ch = db.restore_chapter(conn, args.chapter_id)
+                print(f"restored chapter {ch.id} '{ch.title}'")
+        except KeyError as exc:
+            return _die(str(exc.args[0]))
+    return 0
+
+
+def cmd_trash(args: argparse.Namespace, settings: Settings) -> int:
+    if args.action == "purge":
+        n = purge_trash(settings, args.days)
+        print(
+            f"trash emptied of chapters deleted more than {args.days} days ago "
+            f"({n} page images removed; history kept)"
+        )
+        return 0
+    with closing(db.connect(settings.resolved_db_path)) as conn:
+        if db.get_project(conn, args.project) is None:
+            return _die(f"project {args.project} not found")
+        for t in db.list_trash(conn, args.project):
+            print(f"{t.id}\t{t.title}\tdeleted {t.deleted_at}\t{t.days_left} days left")
     return 0
 
 
@@ -731,13 +796,37 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_projects)
 
     p = sub.add_parser(
-        "import", help="import a .txt/.docx chapter, or a .png screenshot (read by a vision model)"
+        "import",
+        help="import .txt/.docx/.png/.pdf files as chapters (images read by a vision model)",
     )
     p.add_argument("project_id", type=int)
-    p.add_argument("file")
+    p.add_argument("files", nargs="+", help="files, taken in natural filename order")
+    p.add_argument(
+        "--mode",
+        choices=("chapter_per_file", "one_chapter"),
+        default="chapter_per_file",
+        help="one chapter per file (default) or all files as one chapter",
+    )
     p.add_argument("--title", help="chapter title (default: detected heading, else file name)")
-    p.add_argument("--vision-model", help="model used to read PNG images (default: settings)")
+    p.add_argument("--vision-model", help="model used to read images (default: settings)")
     p.set_defaults(func=cmd_import)
+
+    p = sub.add_parser("chapters", help="list, delete (to the trash) or restore chapters")
+    ca = p.add_subparsers(dest="action", required=True)
+    cp = ca.add_parser("list", help="chapters of a project")
+    cp.add_argument("-p", "--project", type=int, required=True)
+    for action in ("delete", "restore"):
+        cp = ca.add_parser(action, help=f"{action} a chapter")
+        cp.add_argument("chapter_id", type=int)
+    p.set_defaults(func=cmd_chapters)
+
+    p = sub.add_parser("trash", help="deleted chapters (kept 30 days, then purged)")
+    ta = p.add_subparsers(dest="action", required=True)
+    tp = ta.add_parser("list", help="chapters in a project's trash")
+    tp.add_argument("-p", "--project", type=int, required=True)
+    tp = ta.add_parser("purge", help="empty the trash of old deletions (history is kept)")
+    tp.add_argument("--days", type=int, default=30)
+    p.set_defaults(func=cmd_trash)
 
     p = sub.add_parser("translate", help="machine-translate a chapter (streams output)")
     p.add_argument("chapter_id", type=int)
