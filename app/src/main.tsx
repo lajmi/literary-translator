@@ -1,9 +1,48 @@
+// Fonts are bundled from node_modules (no CDN): Amiri for Arabic literary text and
+// titles, IBM Plex Sans Arabic for the interface, Source Serif 4 for English source.
+import "@fontsource/amiri/400.css";
+import "@fontsource/amiri/700.css";
+import "@fontsource/ibm-plex-sans-arabic/400.css";
+import "@fontsource/ibm-plex-sans-arabic/500.css";
+import "@fontsource/ibm-plex-sans-arabic/600.css";
+import "@fontsource/ibm-plex-sans-arabic/700.css";
+import "@fontsource/source-serif-4/400.css";
+import "@fontsource/source-serif-4/600.css";
+import "./styles.css";
+
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React from "react";
 import ReactDOM from "react-dom/client";
-import App from "./App";
+import { createHashRouter, RouterProvider } from "react-router";
+import Layout from "./components/Layout";
+import EditorPage, { EditorIndex } from "./pages/EditorPage";
+import MemoryPage, { MemoryIndex } from "./pages/MemoryPage";
+import ProjectsPage from "./pages/ProjectsPage";
+import SettingsPage from "./pages/SettingsPage";
+
+const queryClient = new QueryClient({
+  defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false, staleTime: 5_000 } },
+});
+
+// Hash routing: works the same with the dev server and Tauri's custom protocol.
+const router = createHashRouter([
+  {
+    element: <Layout />,
+    children: [
+      { path: "/", element: <ProjectsPage /> },
+      { path: "/editor", element: <EditorIndex /> },
+      { path: "/editor/:projectId/:chapterId?", element: <EditorPage /> },
+      { path: "/memory", element: <MemoryIndex /> },
+      { path: "/memory/:projectId", element: <MemoryPage /> },
+      { path: "/settings", element: <SettingsPage /> },
+    ],
+  },
+]);
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
-    <App />
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>
   </React.StrictMode>,
 );

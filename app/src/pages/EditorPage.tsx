@@ -1,0 +1,345 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Navigate, useNavigate, useParams } from "react-router";
+import {
+  displayed,
+  get,
+  post,
+  streamNdjson,
+  type ChapterDetail,
+  type CharacterEntry,
+  type ContinueInfo,
+  type ProgressEvent,
+  type ProjectSummary,
+  type Segment,
+  type TermEntry,
+} from "../api";
+import { API_BASE } from "../config";
+import { ImageIcon, RefreshIcon, SearchIcon } from "../components/Icons";
+import { useHealth } from "../components/Layout";
+import Modal from "../components/Modal";
+import { chapters as chaptersLabel } from "../lib/arabic";
+import { useSaveQueue } from "../lib/saveQueue";
+import HistoryModal, { useRevisions } from "./editor/HistoryModal";
+import SegmentRow from "./editor/SegmentRow";
+import SidePanel from "./editor/SidePanel";
+import { useProjects } from "./ProjectsPage";
+
+/** /editor without ids: open the last edited chapter, else the first project. */
+export function EditorIndex() {
+  const cont = useQuery({ queryKey: ["continue"], queryFn: () => get<ContinueInfo | null>("/continue") });
+  const projects = useProjects();
+  if (cont.isLoading || projects.isLoading) return <div className="empty">…</div>;
+  if (cont.data) return <Navigate to={`/editor/${cont.data.project_id}/${cont.data.chapter_id}`} replace />;
+  const p = projects.data?.[0];
+  if (!p) return <div className="empty">لا مشاريع بعد. أنشئ مشروعاً واستورد فصلاً من صفحة المشاريع.</div>;
+  return <Navigate to={p.chapters[0] ? `/editor/${p.id}/${p.chapters[0].id}` : "/"} replace />;
+}
+
+/** Arabic forms of the project's approved names/terms, for highlighting. */
+function useHighlightForms(projectId: number) {
+  return useQuery({
+    queryKey: ["highlights", projectId],
+    queryFn: async () => {
+      const [chars, terms] = await Promise.all([
+        get<CharacterEntry[]>(`/projects/${projectId}/memory/characters?status=approved`),
+        get<TermEntry[]>(`/projects/${projectId}/memory/glossary?status=approved`),
+      ]);
+      const forms = [
+        ...chars.flatMap((c) => [c.name_ar, ...c.aliases.map((a) => a.ar)]),
+        ...terms.flatMap((t) => [t.term_ar, ...t.aliases]),
+      ];
+      return [...new Set(forms.filter((f) => f.length > 1))].sort((a, b) => b.length - a.length);
+    },
+  });
+}
+
+function ChapterColumn({ project, chapterId }: { project?: ProjectSummary; chapterId: number }) {
+  const navigate = useNavigate();
+  const [q, setQ] = useState("");
+  const list = (project?.chapters ?? []).filter((c) => !q || c.title.toLowerCase().includes(q.toLowerCase()));
+  return (
+    <aside className="chapters">
+      <div className="ptitle">{project?.title ?? "…"}</div>
+      <div className="muted" style={{ fontSize: 12, padding: "2px 6px" }}>
+        {project ? chaptersLabel(project.chapters_total) : ""}
+      </div>
+      <label className="search">
+        <SearchIcon size={14} />
+        <input placeholder="بحث في الفصول" value={q} onChange={(e) => setQ(e.target.value)} />
+      </label>
+      <div className="chapter-list">
+        {list.map((c) => {
+          const translated = c.total - (c.counts.pending ?? 0) - (c.counts.failed ?? 0);
+          return (
+            <button
+              key={c.id}
+              className={`chapter-item ${c.id === chapterId ? "active" : ""}`}
+              onClick={() => navigate(`/editor/${project!.id}/${c.id}`)}
+            >
+              <span>{c.title}</span>
+              <span className="count">
+                {translated ? `${c.counts.approved ?? 0}/${c.total}` : "لم يُترجم"}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </aside>
+  );
+}
+
+export default function EditorPage() {
+  const params = useParams();
+  const projectId = Number(params.projectId);
+  const chapterId = Number(params.chapterId);
+  const qc = useQueryClient();
+  const health = useHealth();
+  const projects = useProjects();
+  const project = projects.data?.find((p) => p.id === projectId);
+  const chapter = useQuery({
+    queryKey: ["chapter", chapterId],
+    queryFn: () => get<ChapterDetail>(`/chapters/${chapterId}`),
+    enabled: !!chapterId,
+  });
+  const forms = useHighlightForms(projectId);
+  const saver = useSaveQueue();
+
+  const [selected, setSelected] = useState<number | undefined>();
+  const [editing, setEditing] = useState<number | undefined>();
+  const [translating, setTranslating] = useState<Set<number>>(new Set()); // positions
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const [runError, setRunError] = useState<string | null>(null);
+  const [modal, setModal] = useState<"history" | "image" | null>(null);
+  const abort = useRef<AbortController | null>(null);
+
+  const segments: Segment[] = useMemo(
+    () => saver.overlay(chapter.data?.segments ?? []),
+    [chapter.data, saver.pendingCount],
+  );
+  const selectedSeg = segments.find((s) => s.id === selected);
+
+  useEffect(() => {
+    setSelected(undefined);
+    setEditing(undefined);
+    return () => abort.current?.abort();
+  }, [chapterId]);
+  useEffect(() => {
+    if (selected === undefined && segments.length) setSelected(segments[0].id);
+  }, [segments, selected]);
+
+  const revisions = useRevisions(selected);
+  const alternatives = useMemo(() => {
+    if (!selectedSeg) return [];
+    const current = displayed(selectedSeg);
+    const seen = new Set([current]);
+    const out: { text: string; model: string | null }[] = [];
+    for (const r of [...(revisions.data ?? [])].reverse()) {
+      if (r.source === "model" && r.after && !seen.has(r.after)) {
+        seen.add(r.after);
+        out.push({ text: r.after, model: r.model });
+      }
+    }
+    return out.slice(0, 3);
+  }, [revisions.data, selectedSeg]);
+
+  const save = useCallback(
+    (seg: Segment, change: Parameters<typeof saver.save>[2]) => saver.save(seg.id, seg.chapter_id, change),
+    [saver],
+  );
+  const approve = useCallback(
+    (seg: Segment, text?: string) =>
+      save(seg, text !== undefined ? { final_text: text, status: "approved" } : { status: "approved" }),
+    [save],
+  );
+
+  const updateSegment = (position: number, patch: (s: Segment) => Segment) =>
+    qc.setQueryData<ChapterDetail>(["chapter", chapterId], (ch) =>
+      ch && { ...ch, segments: ch.segments.map((s) => (s.position === position ? patch(s) : s)) },
+    );
+
+  const refreshAll = () => {
+    qc.invalidateQueries({ queryKey: ["chapter", chapterId] });
+    qc.invalidateQueries({ queryKey: ["projects"] });
+    qc.invalidateQueries({ queryKey: ["context"] });
+    qc.invalidateQueries({ queryKey: ["revisions"] });
+  };
+
+  const translateRest = async () => {
+    setRunError(null);
+    const todo = segments.filter((s) => s.status === "pending" || s.status === "failed");
+    setTranslating(new Set(todo.map((s) => s.position)));
+    setProgress({ done: 0, total: todo.length });
+    abort.current = new AbortController();
+    try {
+      await streamNdjson(
+        `/chapters/${chapterId}/translate`,
+        (ev: ProgressEvent) => {
+          if (ev.event === "segment" && ev.position != null) {
+            updateSegment(ev.position, (s) => ({
+              ...s,
+              machine_text: ev.text ?? s.machine_text,
+              status: s.status === "pending" || s.status === "failed" ? "machine_draft" : s.status,
+              glossary_warning: ev.warnings?.length ? ev.warnings : null,
+              gender_warning: ev.gender?.length ? ev.gender : null,
+            }));
+            setTranslating((t) => new Set([...t].filter((p) => p !== ev.position)));
+          } else if (ev.event === "failed" && ev.position != null) {
+            updateSegment(ev.position, (s) => ({ ...s, status: "failed", error: ev.error ?? null }));
+            setTranslating((t) => new Set([...t].filter((p) => p !== ev.position)));
+          } else if (ev.event === "group" || ev.event === "done") {
+            setProgress({ done: (ev.done ?? 0) + (ev.failed ?? 0), total: ev.total ?? 0 });
+          } else if (ev.event === "error") {
+            setRunError(ev.detail ?? "خطأ في الترجمة");
+          }
+        },
+        abort.current.signal,
+      );
+    } catch (err) {
+      if ((err as Error).name !== "AbortError") setRunError((err as Error).message);
+    } finally {
+      setTranslating(new Set());
+      setProgress(null);
+      refreshAll();
+    }
+  };
+
+  const retranslate = useMutation({
+    mutationFn: (seg: Segment) => post<Segment>(`/segments/${seg.id}/translate`),
+    onMutate: (seg) => setTranslating((t) => new Set([...t, seg.position])),
+    onSuccess: (saved) => updateSegment(saved.position, () => saved),
+    onError: (err) => setRunError((err as Error).message),
+    onSettled: (_d, _e, seg) => {
+      setTranslating((t) => new Set([...t].filter((p) => p !== seg.position)));
+      refreshAll();
+    },
+  });
+
+  // Keyboard: Up/Down select, Enter edit, Ctrl+Enter approve (Esc is handled while editing).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (editing !== undefined || modal) return;
+      const target = e.target as HTMLElement;
+      if (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;
+      const i = segments.findIndex((s) => s.id === selected);
+      if (e.key === "ArrowDown" && i < segments.length - 1) {
+        e.preventDefault();
+        setSelected(segments[i + 1].id);
+      } else if (e.key === "ArrowUp" && i > 0) {
+        e.preventDefault();
+        setSelected(segments[i - 1].id);
+      } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && selectedSeg) {
+        e.preventDefault();
+        approve(selectedSeg);
+      } else if (e.key === "Enter" && selectedSeg && !translating.has(selectedSeg.position)) {
+        e.preventDefault();
+        setEditing(selectedSeg.id);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [segments, selected, selectedSeg, editing, modal, approve, translating]);
+
+  if (!chapterId) {
+    const first = project?.chapters[0];
+    if (first) return <Navigate to={`/editor/${projectId}/${first.id}`} replace />;
+    return <div className="empty">لا فصول في هذا المشروع بعد. استورد فصلاً من صفحة المشاريع.</div>;
+  }
+
+  const pendingCount = segments.filter((s) => s.status === "pending" || s.status === "failed").length;
+  const engineDown = saver.offline || chapter.error != null;
+  const saveChip = saver.pendingCount ? (
+    <span className="chip warn">غير محفوظ ({saver.pendingCount})</span>
+  ) : (
+    <span className="chip ok">حُفظ تلقائياً</span>
+  );
+
+  return (
+    <div className="editor">
+      <ChapterColumn project={project} chapterId={chapterId} />
+      <section className="workspace">
+        {engineDown && (
+          <div className="offline-banner">
+            المحرّك غير متاح. تعديلاتك محفوظة على هذا الجهاز وستُرسل تلقائياً عند عودته.
+          </div>
+        )}
+        <div className="topbar">
+          <h3>{chapter.data?.title ?? "…"}</h3>
+          {saveChip}
+          <span className="chip ltr">{health.data?.model || "—"} · local</span>
+          {progress && (
+            <span className="chip ok">
+              يُترجم {progress.done}/{progress.total}
+            </span>
+          )}
+          <span className="spacer" />
+          <button className="btn" disabled={!selectedSeg} onClick={() => setModal("history")}>
+            سجل التعديلات
+          </button>
+          <button className="btn" disabled title="قريباً">
+            تصدير
+          </button>
+          {progress ? (
+            <button className="btn" onClick={() => abort.current?.abort()}>
+              إيقاف
+            </button>
+          ) : (
+            <button className="btn primary" disabled={!pendingCount} onClick={translateRest}>
+              <RefreshIcon /> ترجمة باقي الفصل
+            </button>
+          )}
+        </div>
+        {(runError || saver.error) && (
+          <div className="error-box" style={{ margin: "12px 22px 0" }}>
+            {runError ?? saver.error}{" "}
+            <button className="btn small ghost" onClick={() => (setRunError(null), saver.clearError())}>
+              ×
+            </button>
+          </div>
+        )}
+        <div className="segments">
+          <div className="colheads">
+            <span>الترجمة · العربية</span>
+            <span className="ltr" style={{ display: "flex", justifyContent: "space-between" }}>
+              <span>Original · English</span>
+              {chapter.data?.has_image && (
+                <button className="btn small" onClick={() => setModal("image")}>
+                  <ImageIcon /> عرض الصورة الأصلية
+                </button>
+              )}
+            </span>
+          </div>
+          {chapter.isLoading && <div className="empty">…</div>}
+          {segments.map((seg) => (
+            <SegmentRow
+              key={seg.id}
+              seg={seg}
+              selected={seg.id === selected}
+              editing={seg.id === editing}
+              translating={translating.has(seg.position)}
+              unsaved={saver.isPending(seg.id)}
+              forms={forms.data ?? []}
+              alternatives={seg.id === selected ? alternatives : []}
+              onSelect={() => setSelected(seg.id)}
+              onEdit={() => setEditing(seg.id)}
+              onStopEdit={() => setEditing(undefined)}
+              onSave={(text) => save(seg, { final_text: text })}
+              onApprove={(text) => approve(seg, text)}
+              onRetranslate={() => retranslate.mutate(seg)}
+            />
+          ))}
+        </div>
+      </section>
+      <SidePanel segmentId={selected} projectId={projectId} />
+
+      {modal === "history" && selected !== undefined && (
+        <HistoryModal segmentId={selected} onClose={() => setModal(null)} />
+      )}
+      {modal === "image" && (
+        <Modal title="الصورة الأصلية" onClose={() => setModal(null)} wide>
+          <img src={`${API_BASE}/chapters/${chapterId}/image`} alt="" style={{ width: "100%" }} />
+        </Modal>
+      )}
+    </div>
+  );
+}
