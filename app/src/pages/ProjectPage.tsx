@@ -1,153 +1,206 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
-import { del, type ChapterProgress } from "../api";
-import { EditIcon, PlusIcon, TrashIcon, UploadIcon } from "../components/Icons";
-import ImportDialog from "../components/ImportDialog";
+import { del, get, post, type ChapterRow, type TrashedChapter } from "../api";
+import { PlusIcon, TrashIcon } from "../components/Icons";
 import Modal from "../components/Modal";
-import TextChapterDialog from "../components/TextChapterDialog";
-import { chapters as chaptersLabel, dateOf } from "../lib/arabic";
+import { useToast } from "../components/Toast";
+import { chapters as chaptersLabel, dateOf, relativeDay, sourceLabel } from "../lib/arabic";
 import { useProjects } from "./ProjectsPage";
 
-/** Status of one chapter for the table. */
-function chapterStatus(c: ChapterProgress): { label: string; cls: string } {
-  const n = (k: keyof ChapterProgress["counts"]) => c.counts[k] ?? 0;
-  if (!c.total) return { label: "فارغ", cls: "" };
+export function useChapterRows(projectId: number) {
+  return useQuery({
+    queryKey: ["chapters", projectId],
+    queryFn: () => get<ChapterRow[]>(`/projects/${projectId}/chapters`),
+  });
+}
+
+/** Status pill of a chapter (screen 4). */
+function status(r: ChapterRow): { label: string; cls: string } {
+  const n = (k: keyof ChapterRow["counts"]) => r.counts[k] ?? 0;
+  if (!r.total) return { label: "فارغ", cls: "white" };
   if (n("failed")) return { label: "فيه أخطاء", cls: "red" };
-  if (c.approved) return { label: "معتمد", cls: "green" };
-  if (n("pending") === c.total) return { label: "لم يُترجم", cls: "" };
+  if (n("approved") === r.total) return { label: "معتمد", cls: "green" };
+  if (n("pending") === r.total) return { label: "لم يُترجم", cls: "white" };
   if (n("approved") || n("edited")) return { label: "قيد المراجعة", cls: "amber" };
-  if (n("pending")) return { label: "مترجم جزئياً", cls: "blue" };
   return { label: "مسودة آلية", cls: "" };
+}
+
+function TrashDialog({ projectId, onClose }: { projectId: number; onClose: () => void }) {
+  const qc = useQueryClient();
+  const trash = useQuery({
+    queryKey: ["trash", projectId],
+    queryFn: () => get<TrashedChapter[]>(`/projects/${projectId}/trash`),
+  });
+  const restore = useMutation({
+    mutationFn: (id: number) => post(`/chapters/${id}/restore`),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["trash", projectId] });
+      qc.invalidateQueries({ queryKey: ["chapters", projectId] });
+      qc.invalidateQueries({ queryKey: ["projects"] });
+    },
+  });
+  return (
+    <Modal title="سلة المحذوفات" onClose={onClose}>
+      {trash.data?.length === 0 && <p className="muted">السلة فارغة.</p>}
+      {trash.data?.map((t) => (
+        <div key={t.id} className="kv" style={{ alignItems: "center", padding: "10px 0" }}>
+          <div>
+            <bdi style={{ fontWeight: 600 }}>{t.title}</bdi>
+            <div className="muted" style={{ fontSize: 12 }}>
+              حُذف في {dateOf(t.deleted_at)} · يُفرَّغ بعد {t.days_left} يوماً
+            </div>
+          </div>
+          <button className="btn small" onClick={() => restore.mutate(t.id)} disabled={restore.isPending}>
+            استعادة
+          </button>
+        </div>
+      ))}
+      <p className="muted" style={{ fontSize: 12 }}>
+        بعد 30 يوماً يخرج الفصل من السلة نهائياً، ويبقى سجلّ تعديلاته محفوظاً للتعلّم.
+      </p>
+      <div className="buttons">
+        <button className="btn" onClick={onClose}>
+          إغلاق
+        </button>
+      </div>
+    </Modal>
+  );
 }
 
 export default function ProjectPage() {
   const projectId = Number(useParams().projectId);
   const navigate = useNavigate();
   const qc = useQueryClient();
+  const toast = useToast();
   const projects = useProjects();
   const project = projects.data?.find((p) => p.id === projectId);
-  const [dialog, setDialog] = useState<"text" | "upload" | null>(null);
-  const [toDelete, setToDelete] = useState<ChapterProgress | null>(null);
+  const rows = useChapterRows(projectId);
+  const [confirming, setConfirming] = useState<number | null>(null);
+  const [showTrash, setShowTrash] = useState(false);
 
+  const refresh = () => {
+    qc.invalidateQueries({ queryKey: ["chapters", projectId] });
+    qc.invalidateQueries({ queryKey: ["trash", projectId] });
+    qc.invalidateQueries({ queryKey: ["projects"] });
+    qc.invalidateQueries({ queryKey: ["continue"] });
+  };
   const remove = useMutation({
-    mutationFn: (chapterId: number) => del(`/chapters/${chapterId}`),
-    onSuccess: () => {
-      setToDelete(null);
-      qc.invalidateQueries({ queryKey: ["projects"] });
-      qc.invalidateQueries({ queryKey: ["continue"] });
+    mutationFn: (r: ChapterRow) => del(`/chapters/${r.id}`),
+    onSuccess: (_x, r) => {
+      setConfirming(null);
+      refresh();
+      toast({
+        message: `نُقل «${r.title}» إلى سلة المحذوفات`,
+        action: { label: "تراجع", run: () => post(`/chapters/${r.id}/restore`).then(refresh) },
+      });
     },
   });
 
   if (!project) return <div className="empty">{projects.isLoading ? "…" : "المشروع غير موجود."}</div>;
+  const list = rows.data ?? [];
+  const approved = list.filter((r) => r.total && (r.counts.approved ?? 0) === r.total).length;
+  const lastChange = list.map((r) => r.updated_at ?? r.created_at).sort().pop();
   const byline = [project.original_title, project.author].filter(Boolean).join(" · ");
-  const open = (c: ChapterProgress) => navigate(`/editor/${project.id}/${c.id}`);
+  const openChapter = (id: number) => navigate(`/editor/${project.id}/${id}`);
 
   return (
     <div className="page">
-      <Link to="/" className="muted" style={{ textDecoration: "none", fontSize: 13 }}>
-        → المشاريع
-      </Link>
-      <div className="page-head" style={{ marginTop: 10 }}>
+      <nav className="crumbs">
+        <Link to="/">المشاريع</Link> › <span>{project.title}</span>
+      </nav>
+      <div className="page-head" style={{ marginTop: 14 }}>
         <div>
-          <h1 className="ar-display" style={{ fontSize: 34 }}>{project.title}</h1>
+          <h1 className="ar-display" style={{ fontSize: 36 }}>{project.title}</h1>
           {byline && <div className="byline ltr" style={{ textAlign: "right" }}>{byline}</div>}
           <p className="sub" style={{ marginTop: 6 }}>
-            {chaptersLabel(project.chapters_total)} · معتمد منها {project.chapters_approved} ·{" "}
-            <Link to={`/memory/${project.id}`}>ذاكرة الرواية</Link>
+            {chaptersLabel(list.length)} · {approved === 1 ? "فصل واحد معتمد" : `${approved} معتمدة`}
+            {lastChange && <> · آخر تعديل {relativeDay(lastChange)}</>}
           </p>
         </div>
-        <div className="toolbar">
-          <button className="btn" onClick={() => setDialog("upload")}>
-            <UploadIcon /> رفع ملف
-          </button>
-          <button className="btn primary" onClick={() => setDialog("text")}>
-            <PlusIcon /> إضافة فصل بالكتابة
-          </button>
+        <div className="toolbar" style={{ alignSelf: "flex-end" }}>
+          <Link to={`/memory/${project.id}`} className="btn">ذاكرة الرواية</Link>
+          <Link to={`/projects/${project.id}/chapters/new`} className="btn primary">
+            <PlusIcon /> إضافة فصل
+          </Link>
         </div>
       </div>
 
       <div className="card" style={{ overflow: "hidden" }}>
-        <table className="data clickable">
+        <table className="data">
           <thead>
             <tr>
-              <th style={{ width: 48 }}>#</th>
+              <th style={{ width: 44 }}>#</th>
               <th>الفصل</th>
-              <th>تاريخ الإضافة</th>
-              <th style={{ width: 220 }}>التقدّم</th>
+              <th>المصدر</th>
+              <th>المقاطع</th>
               <th>الحالة</th>
+              <th>تاريخ الإضافة</th>
               <th />
             </tr>
           </thead>
           <tbody>
-            {project.chapters.map((c, i) => {
-              const status = chapterStatus(c);
-              const approved = c.counts.approved ?? 0;
+            {list.map((r) => {
+              const st = status(r);
               return (
-                <tr key={c.id} onClick={() => open(c)}>
-                  <td className="muted">{i + 1}</td>
+                <tr key={r.id}>
+                  <td className="muted">{r.number}</td>
                   <td>
-                    <bdi style={{ fontWeight: 600 }}>{c.title}</bdi>
-                    {c.has_image && <span className="pill" style={{ marginInlineStart: 8 }}>من صورة</span>}
-                  </td>
-                  <td className="muted">{c.created_at ? dateOf(c.created_at) : "—"}</td>
-                  <td>
-                    <div className="bar" style={{ marginBottom: 6 }}>
-                      <div style={{ width: `${c.total ? Math.round((approved / c.total) * 100) : 0}%` }} />
-                    </div>
-                    <span className="muted" style={{ fontSize: 12 }}>
-                      معتمد {approved} من {c.total}
-                    </span>
-                  </td>
-                  <td>
-                    <span className={`pill ${status.cls}`}>{status.label}</span>
-                  </td>
-                  <td className="row-actions" onClick={(e) => e.stopPropagation()}>
-                    <button className="btn ghost small" title="فتح في المحرر" onClick={() => open(c)}>
-                      <EditIcon />
+                    <button className="linklike" onClick={() => openChapter(r.id)}>
+                      <bdi>{r.title}</bdi>
                     </button>
-                    <button className="btn ghost small" title="حذف الفصل" onClick={() => setToDelete(c)}>
-                      <TrashIcon />
-                    </button>
+                  </td>
+                  <td>{sourceLabel(r.source_type, r.pages)}</td>
+                  <td>{r.total}</td>
+                  <td>
+                    <span className={`pill ${st.cls}`}>{st.label}</span>
+                  </td>
+                  <td>{dateOf(r.created_at)}</td>
+                  <td style={{ textAlign: "left", whiteSpace: "nowrap" }}>
+                    {confirming === r.id ? (
+                      <span className="confirm-inline">
+                        حذف الفصل؟
+                        <button
+                          className="btn small danger"
+                          disabled={remove.isPending}
+                          onClick={() => remove.mutate(r)}
+                        >
+                          حذف
+                        </button>
+                        <button className="btn small" onClick={() => setConfirming(null)}>
+                          إلغاء
+                        </button>
+                      </span>
+                    ) : (
+                      <span className="toolbar" style={{ justifyContent: "flex-end", gap: 6 }}>
+                        <button className="btn small" onClick={() => openChapter(r.id)}>
+                          فتح
+                        </button>
+                        <button className="btn small icon-danger" title="حذف الفصل" onClick={() => setConfirming(r.id)}>
+                          <TrashIcon />
+                        </button>
+                      </span>
+                    )}
                   </td>
                 </tr>
               );
             })}
           </tbody>
         </table>
-        {!project.chapters.length && (
-          <div className="empty">لا فصول بعد. أضف فصلاً بالكتابة أو ارفع ملفاً.</div>
+        {rows.isSuccess && !list.length && (
+          <div className="empty">لا فصول بعد. ابدأ بـ«إضافة فصل».</div>
         )}
       </div>
+      {remove.error && <div className="error-box">{remove.error.message}</div>}
 
-      {dialog === "text" && <TextChapterDialog projectId={project.id} onClose={() => setDialog(null)} />}
-      {dialog === "upload" && projects.data && (
-        <ImportDialog projects={projects.data} initialProject={project.id} onClose={() => setDialog(null)} />
-      )}
-      {toDelete && (
-        <Modal title="حذف الفصل" onClose={() => setToDelete(null)}>
-          <p>
-            هل تريد حذف <bdi style={{ fontWeight: 700 }}>{toDelete.title}</bdi>؟
-          </p>
-          <p className="muted">
-            سيختفي الفصل من التطبيق ومن الترجمة والإحصاءات، ويبقى سجلّ تعديلاته محفوظاً في قاعدة البيانات.
-          </p>
-          {remove.error && <div className="error-box">{remove.error.message}</div>}
-          <div className="buttons">
-            <button
-              className="btn primary"
-              style={{ background: "var(--red)", borderColor: "var(--red)" }}
-              disabled={remove.isPending}
-              onClick={() => remove.mutate(toDelete.id)}
-            >
-              حذف
-            </button>
-            <button className="btn" onClick={() => setToDelete(null)}>
-              إلغاء
-            </button>
-          </div>
-        </Modal>
-      )}
+      <p className="muted" style={{ marginTop: 16, fontSize: 13 }}>
+        اضغط على اسم الفصل لفتحه في المحرر. الفصول المحذوفة تبقى 30 يوماً في{" "}
+        <button className="linklike inline" onClick={() => setShowTrash(true)}>
+          سلة المحذوفات
+        </button>
+        .
+      </p>
+      {showTrash && <TrashDialog projectId={project.id} onClose={() => setShowTrash(false)} />}
     </div>
   );
 }

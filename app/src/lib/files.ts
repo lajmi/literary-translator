@@ -1,15 +1,14 @@
 /**
  * Native file dialogs and chapter import.
  *
- * TXT/DOCX/PNG are imported by path (the engine reads the file). JPG/WebP are
- * decoded by the webview (asset protocol + canvas) and uploaded as PNG, because
- * the engine decodes only PNG (standard library, no Pillow).
+ * TXT/DOCX/PDF/PNG are imported by path (the engine reads the file). JPG/WebP are
+ * decoded by the webview (asset protocol + canvas) and sent as PNG, because the
+ * engine decodes only PNG itself (no Pillow).
  */
 import { convertFileSrc, isTauri } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { post } from "../api";
 
-export const CHAPTER_EXTENSIONS = ["txt", "docx", "png", "jpg", "jpeg", "webp"];
+export const CHAPTER_EXTENSIONS = ["txt", "docx", "pdf", "png", "jpg", "jpeg", "webp"];
 const CONVERT_TO_PNG = new Set(["jpg", "jpeg", "webp"]);
 
 export const inTauri = (): boolean => isTauri();
@@ -18,6 +17,12 @@ export async function pickFile(extensions: string[], name: string): Promise<stri
   if (!inTauri()) return null;
   const picked = await open({ multiple: false, filters: [{ name, extensions }] });
   return typeof picked === "string" ? picked : null;
+}
+
+export async function pickFiles(extensions: string[]): Promise<string[]> {
+  if (!inTauri()) return [];
+  const picked = await open({ multiple: true, filters: [{ name: "فصول", extensions }] });
+  return Array.isArray(picked) ? picked : picked ? [picked] : [];
 }
 
 export async function pickSavePath(defaultName: string): Promise<string | null> {
@@ -47,23 +52,18 @@ async function imageToPngBase64(url: string): Promise<string> {
   return btoa(binary);
 }
 
-export interface ImportedChapter {
-  id: number;
-  project_id: number;
-  title: string;
-  segment_count: number;
-  has_image: boolean;
-}
-
-export async function importChapter(projectId: number, path: string): Promise<ImportedChapter> {
-  if (CONVERT_TO_PNG.has(extension(path))) {
-    if (!inTauri()) throw new Error("تحويل JPG/WebP متاح داخل التطبيق فقط؛ استعمل PNG هنا.");
-    const png = await imageToPngBase64(convertFileSrc(path));
-    return post<ImportedChapter>("/chapters/import-image", {
-      project_id: projectId,
-      file_name: baseName(path),
-      png_base64: png,
-    });
+/** Body for POST /projects/{id}/chapters/import: paths, plus JPG/WebP converted
+ * to PNG here (the engine decodes PNG only). */
+export async function toImportBody(
+  paths: string[],
+): Promise<{ paths: string[]; images: { name: string; png_base64: string }[] }> {
+  const direct: string[] = [];
+  const images: { name: string; png_base64: string }[] = [];
+  for (const path of paths) {
+    if (CONVERT_TO_PNG.has(extension(path))) {
+      if (!inTauri()) throw new Error("تحويل JPG/WebP متاح داخل التطبيق فقط؛ استعمل PNG هنا.");
+      images.push({ name: baseName(path), png_base64: await imageToPngBase64(convertFileSrc(path)) });
+    } else direct.push(path);
   }
-  return post<ImportedChapter>("/chapters/import", { project_id: projectId, path });
+  return { paths: direct, images };
 }

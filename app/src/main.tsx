@@ -15,8 +15,10 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { createHashRouter, RouterProvider } from "react-router";
 import Layout from "./components/Layout";
+import { ToastProvider } from "./components/Toast";
 import EditorPage, { EditorIndex } from "./pages/EditorPage";
 import MemoryPage, { MemoryIndex } from "./pages/MemoryPage";
+import NewChapterPage from "./pages/NewChapterPage";
 import ProjectPage from "./pages/ProjectPage";
 import ProjectsPage from "./pages/ProjectsPage";
 import SettingsPage from "./pages/SettingsPage";
@@ -32,6 +34,7 @@ const router = createHashRouter([
     children: [
       { path: "/", element: <ProjectsPage /> },
       { path: "/projects/:projectId", element: <ProjectPage /> },
+      { path: "/projects/:projectId/chapters/new", element: <NewChapterPage /> },
       { path: "/editor", element: <EditorIndex /> },
       { path: "/editor/:projectId/:chapterId?", element: <EditorPage /> },
       { path: "/memory", element: <MemoryIndex /> },
@@ -44,7 +47,9 @@ const router = createHashRouter([
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
     <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
+      <ToastProvider>
+        <RouterProvider router={router} />
+      </ToastProvider>
     </QueryClientProvider>
   </React.StrictMode>,
 );

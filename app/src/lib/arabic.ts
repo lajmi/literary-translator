@@ -34,7 +34,38 @@ export function timeOf(utc: string): string {
   return d.toLocaleString("ar", { dateStyle: "medium", timeStyle: "short" });
 }
 
+// Arabic month names with Latin digits, as in the design: "11 نوفمبر 2026".
+const DATE = new Intl.DateTimeFormat("ar-u-nu-latn", { day: "numeric", month: "long", year: "numeric" });
+
 export function dateOf(utc: string): string {
-  const d = new Date(utc.replace(" ", "T") + "Z");
-  return d.toLocaleDateString("ar", { year: "numeric", month: "long", day: "numeric" });
+  return DATE.format(new Date(utc.replace(" ", "T") + "Z"));
+}
+
+/** Label of a chapter's source for the chapter table. */
+export function sourceLabel(type: string | null, pages: number): string {
+  switch (type) {
+    case "text":
+      return "نص مكتوب";
+    case "txt":
+      return "TXT";
+    case "docx":
+      return "DOCX";
+    case "epub":
+      return "EPUB";
+    case "pdf":
+      return pages > 1 ? `PDF (${pagesLabel(pages)})` : "PDF";
+    case "image":
+      return pages > 1 ? `صور (${pagesLabel(pages)})` : "صورة";
+    case "mixed":
+      return `ملفات متعددة (${pagesLabel(pages)})`;
+    default:
+      return "—";
+  }
+}
+
+export function pagesLabel(n: number): string {
+  if (n === 1) return "صفحة واحدة";
+  if (n === 2) return "صفحتان";
+  if (n <= 10) return `${n} صفحات`;
+  return `${n} صفحة`;
 }

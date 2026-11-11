@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { displayed, type Segment } from "../../api";
-import { CheckIcon, PlusIcon, RefreshIcon, TrashIcon } from "../../components/Icons";
+import { CheckIcon, RefreshIcon, TrashIcon } from "../../components/Icons";
 import StatusChip from "../../components/StatusChip";
 import { AUTOSAVE_IDLE_MS } from "../../config";
 
@@ -27,8 +27,8 @@ export interface RowProps {
   onSave: (text: string) => void;
   onApprove: (text?: string) => void;
   onRetranslate: () => void;
-  onAddAfter: () => void;
   onDelete: () => void;
+  number: number; // 1-based, shown in the circle (screen 6)
 }
 
 function Editor({ seg, onSave, onApprove, onStopEdit }: Pick<RowProps, "seg" | "onSave" | "onApprove" | "onStopEdit">) {
@@ -110,6 +110,8 @@ export default function SegmentRow(p: RowProps) {
   const isHeading = seg.kind === "heading";
 
   return (
+    <div className="seg-line">
+    <span className={`seg-num ${p.selected ? "on" : ""}`}>{p.number}</span>
     <div
       ref={ref}
       className={`seg ${p.selected ? "selected" : ""} ${p.translating ? "translating" : ""}`}
@@ -141,12 +143,6 @@ export default function SegmentRow(p: RowProps) {
           {p.selected && !p.translating && (
             <>
               <span style={{ flex: 1 }} />
-              <button className="btn ghost small" title="حذف المقطع" onClick={p.onDelete}>
-                <TrashIcon />
-              </button>
-              <button className="btn small" onClick={p.onAddAfter}>
-                <PlusIcon size={14} /> مقطع بعده
-              </button>
               <button className="btn small" onClick={p.onRetranslate}>
                 <RefreshIcon /> إعادة الترجمة
               </button>
@@ -173,6 +169,10 @@ export default function SegmentRow(p: RowProps) {
           ))}
         </div>
       )}
+    </div>
+    <button className="btn small icon-danger seg-del" title="حذف المقطع" onClick={p.onDelete}>
+      <TrashIcon />
+    </button>
     </div>
   );
 }

@@ -271,5 +271,81 @@ export async function streamNdjson(
   if (buffer.trim()) onEvent(JSON.parse(buffer) as ProgressEvent);
 }
 
+export interface ChapterRow {
+  number: number;
+  id: number;
+  title: string;
+  source_type: "text" | "txt" | "docx" | "epub" | "pdf" | "image" | "mixed" | null;
+  pages: number;
+  total: number;
+  counts: Partial<Record<SegmentStatus, number>>;
+  created_at: string;
+  updated_at: string | null;
+}
+
+export interface TrashedChapter {
+  id: number;
+  project_id: number;
+  title: string;
+  deleted_at: string;
+  days_left: number;
+}
+
+export interface SourcePage {
+  page_no: number;
+  original_name: string;
+  method: "text" | "ocr";
+  has_image: boolean;
+}
+
+/** One NDJSON event of POST /projects/{id}/chapters/import. */
+export interface ImportEvent {
+  event: "file" | "page" | "chapter" | "error" | "done";
+  index?: number;
+  total?: number;
+  name?: string;
+  page?: number;
+  method?: string;
+  id?: number;
+  title?: string;
+  segment_count?: number;
+  detail?: string;
+  chapters?: { id: number; title: string; segment_count: number }[];
+}
+
+/** POST JSON and read an NDJSON response line by line. */
+export async function postNdjson<E>(path: string, body: unknown, onEvent: (ev: E) => void): Promise<void> {
+  const res = await fetch(`${API_BASE}${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok || !res.body) {
+    let detail = res.statusText;
+    try {
+      const data = await res.json();
+      detail = typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail);
+    } catch {
+      /* ignore */
+    }
+    throw new ApiError(res.status, detail);
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let nl: number;
+    while ((nl = buffer.indexOf("\n")) >= 0) {
+      const line = buffer.slice(0, nl).trim();
+      buffer = buffer.slice(nl + 1);
+      if (line) onEvent(JSON.parse(line) as E);
+    }
+  }
+  if (buffer.trim()) onEvent(JSON.parse(buffer) as E);
+}
+
 /** Text shown for a segment: the human final text, else the machine draft. */
 export const displayed = (s: Segment): string => s.final_text ?? s.machine_text ?? "";

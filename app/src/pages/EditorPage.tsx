@@ -15,13 +15,13 @@ import {
   type Segment,
   type TermEntry,
 } from "../api";
-import { API_BASE } from "../config";
 import { ImageIcon, PlusIcon, RefreshIcon, SearchIcon } from "../components/Icons";
 import { useHealth } from "../components/Layout";
-import Modal from "../components/Modal";
+import { useToast } from "../components/Toast";
 import { chapters as chaptersLabel } from "../lib/arabic";
 import { useSaveQueue } from "../lib/saveQueue";
-import AddSegmentForm from "./editor/AddSegmentForm";
+import NewSegmentCard from "./editor/NewSegmentCard";
+import SourcesModal, { useSources } from "./editor/SourcesModal";
 import HistoryModal, { useRevisions } from "./editor/HistoryModal";
 import SegmentRow from "./editor/SegmentRow";
 import SidePanel from "./editor/SidePanel";
@@ -122,8 +122,13 @@ export default function EditorPage() {
   const [translating, setTranslating] = useState<Set<number>>(new Set()); // positions
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
-  const [modal, setModal] = useState<"history" | "image" | "delete" | null>(null);
-  const [adding, setAdding] = useState<{ after: number | null } | null>(null); // null after = end
+  const [modal, setModal] = useState<"history" | "sources" | null>(null);
+  // where a new section is being inserted: after a segment id, or null = at the top
+  const [adding, setAdding] = useState<{ after: number | null } | null>(null);
+  const toast = useToast();
+  const sources = useSources(chapterId);
+  const hasPages = (sources.data ?? []).some((p) => p.has_image);
+  const autoTranslate = useRef(search.get("translate") === "1");
   const abort = useRef<AbortController | null>(null);
 
   const segments: Segment[] = useMemo(
@@ -230,15 +235,20 @@ export default function EditorPage() {
   });
 
   const addSegment = useMutation({
-    mutationFn: ({ text, after }: { text: string; after: number | null }) =>
-      post<Segment>(`/chapters/${chapterId}/segments`, {
-        source_text: text,
-        ...(after !== null ? { after_segment_id: after } : {}),
-      }),
-    onSuccess: (seg) => {
+    mutationFn: async (v: { source: string; arabic: string; translate: boolean; after: number | null }) => {
+      const seg = await post<Segment>(`/chapters/${chapterId}/segments`, {
+        source_text: v.source,
+        after_segment_id: v.after,
+        ...(v.arabic.trim() ? { final_text: v.arabic } : {}),
+      });
+      return { seg, translate: v.translate };
+    },
+    onSuccess: async ({ seg, translate }) => {
       setAdding(null);
       setSelected(seg.id);
-      refreshAll();
+      await qc.invalidateQueries({ queryKey: ["chapter", chapterId] });
+      qc.invalidateQueries({ queryKey: ["chapters", projectId] });
+      if (translate) retranslate.mutate(seg);
     },
   });
 
@@ -246,11 +256,30 @@ export default function EditorPage() {
     mutationFn: (seg: Segment) => del(`/segments/${seg.id}`),
     onSuccess: (_r, seg) => {
       const i = segments.findIndex((s) => s.id === seg.id);
-      const next = segments[i + 1] ?? segments[i - 1];
-      setSelected(next?.id);
-      setModal(null);
+      setSelected((segments[i + 1] ?? segments[i - 1])?.id);
       refreshAll();
+      qc.invalidateQueries({ queryKey: ["chapters", projectId] });
+      toast({
+        message: "حُذف المقطع",
+        action: {
+          label: "تراجع",
+          run: () =>
+            post<Segment>(`/segments/${seg.id}/restore`).then((restored) => {
+              setSelected(restored.id);
+              refreshAll();
+            }),
+        },
+      });
     },
+    onError: (err) => setRunError((err as Error).message),
+  });
+
+  // "Add and start translating" (new chapter page) opens the editor with ?translate=1.
+  useEffect(() => {
+    if (autoTranslate.current && chapter.data && !progress) {
+      autoTranslate.current = false;
+      if (segments.some((s) => s.status === "pending")) void translateRest();
+    }
   });
 
   // Keyboard: Up/Down select, Enter edit, Ctrl+Enter approve (Esc is handled while editing).
@@ -285,11 +314,28 @@ export default function EditorPage() {
   }
 
   const pendingCount = segments.filter((s) => s.status === "pending" || s.status === "failed").length;
+  const insertHere = (after: number | null) => (
+    <div className="insert-here">
+      <button onClick={() => (setAdding({ after }), addSegment.reset())}>
+        <PlusIcon size={13} /> إدراج مقطع هنا
+      </button>
+    </div>
+  );
+  const newCard = (after: number | null, number: number) => (
+    <NewSegmentCard
+      number={number}
+      busy={addSegment.isPending}
+      error={addSegment.error?.message}
+      onSave={(source, arabic, translate) => addSegment.mutate({ source, arabic, translate, after })}
+      onCancel={() => setAdding(null)}
+    />
+  );
   const engineDown = saver.offline || chapter.error != null;
+  const count = `${segments.length} ${segments.length === 1 ? "مقطع" : segments.length <= 10 ? "مقاطع" : "مقطعاً"}`;
   const saveChip = saver.pendingCount ? (
-    <span className="chip warn">غير محفوظ ({saver.pendingCount})</span>
+    <span className="chip warn">{count} · غير محفوظ ({saver.pendingCount})</span>
   ) : (
-    <span className="chip ok">حُفظ تلقائياً</span>
+    <span className="chip">{count} · حُفظ تلقائياً</span>
   );
 
   return (
@@ -301,6 +347,10 @@ export default function EditorPage() {
             المحرّك غير متاح. تعديلاتك محفوظة على هذا الجهاز وستُرسل تلقائياً عند عودته.
           </div>
         )}
+        <nav className="crumbs editor-crumbs">
+          <Link to="/">المشاريع</Link> › <Link to={`/projects/${projectId}`}>{project?.title ?? "…"}</Link> ›{" "}
+          <bdi>{chapter.data?.title ?? "…"}</bdi>
+        </nav>
         <div className="topbar">
           <h3 dir="auto">{chapter.data?.title ?? "…"}</h3>
           {saveChip}
@@ -314,16 +364,13 @@ export default function EditorPage() {
           <button className="btn" disabled={!selectedSeg} onClick={() => setModal("history")}>
             سجل التعديلات
           </button>
-          <button className="btn" disabled title="قريباً">
-            تصدير
-          </button>
           {progress ? (
             <button className="btn" onClick={() => abort.current?.abort()}>
               إيقاف
             </button>
           ) : (
             <button className="btn primary" disabled={!pendingCount} onClick={translateRest}>
-              <RefreshIcon /> ترجمة باقي الفصل
+              <RefreshIcon /> ترجمة المقاطع الجديدة{pendingCount ? ` (${pendingCount})` : ""}
             </button>
           )}
         </div>
@@ -340,18 +387,20 @@ export default function EditorPage() {
             <span>الترجمة · العربية</span>
             <span className="ltr" style={{ display: "flex", justifyContent: "space-between" }}>
               <span>Original · English</span>
-              {chapter.data?.has_image && (
-                <button className="btn small" onClick={() => setModal("image")}>
-                  <ImageIcon /> عرض الصورة الأصلية
+              {hasPages && (
+                <button className="btn small" onClick={() => setModal("sources")}>
+                  <ImageIcon /> عرض الصفحات الأصلية
                 </button>
               )}
             </span>
           </div>
           {chapter.isLoading && <div className="empty">…</div>}
-          {segments.map((seg) => (
+          {chapter.data && (adding?.after === null ? newCard(null, 1) : insertHere(null))}
+          {segments.map((seg, i) => (
             <Fragment key={seg.id}>
               <SegmentRow
                 seg={seg}
+                number={i + 1 + (adding?.after === null ? 1 : 0)}
                 selected={seg.id === selected}
                 editing={seg.id === editing}
                 translating={translating.has(seg.position)}
@@ -364,35 +413,11 @@ export default function EditorPage() {
                 onSave={(text) => save(seg, { final_text: text })}
                 onApprove={(text) => approve(seg, text)}
                 onRetranslate={() => retranslate.mutate(seg)}
-                onAddAfter={() => (setAdding({ after: seg.id }), addSegment.reset())}
-                onDelete={() => (setSelected(seg.id), setModal("delete"))}
+                onDelete={() => deleteSegment.mutate(seg)}
               />
-              {adding?.after === seg.id && (
-                <AddSegmentForm
-                  label="مقطع جديد بعد هذا المقطع"
-                  busy={addSegment.isPending}
-                  error={addSegment.error?.message}
-                  onSave={(text) => addSegment.mutate({ text, after: seg.id })}
-                  onCancel={() => setAdding(null)}
-                />
-              )}
+              {adding?.after === seg.id ? newCard(seg.id, i + 2) : insertHere(seg.id)}
             </Fragment>
           ))}
-          {adding?.after === null ? (
-            <AddSegmentForm
-              label="مقطع جديد في نهاية الفصل"
-              busy={addSegment.isPending}
-              error={addSegment.error?.message}
-              onSave={(text) => addSegment.mutate({ text, after: null })}
-              onCancel={() => setAdding(null)}
-            />
-          ) : (
-            chapter.data && (
-              <button className="btn" onClick={() => (setAdding({ after: null }), addSegment.reset())}>
-                <PlusIcon /> إضافة مقطع في نهاية الفصل
-              </button>
-            )
-          )}
         </div>
       </section>
       <SidePanel segmentId={selected} projectId={projectId} />
@@ -400,33 +425,7 @@ export default function EditorPage() {
       {modal === "history" && selected !== undefined && (
         <HistoryModal segmentId={selected} onClose={() => setModal(null)} />
       )}
-      {modal === "delete" && selectedSeg && (
-        <Modal title="حذف المقطع" onClose={() => setModal(null)}>
-          <p className="ltr en" style={{ background: "var(--bg)", padding: 12, borderRadius: 8 }}>
-            {selectedSeg.source_text}
-          </p>
-          <p className="muted">يختفي المقطع من الفصل ومن الترجمة، ويبقى سجلّ تعديلاته محفوظاً.</p>
-          {deleteSegment.error && <div className="error-box">{deleteSegment.error.message}</div>}
-          <div className="buttons">
-            <button
-              className="btn primary"
-              style={{ background: "var(--red)", borderColor: "var(--red)" }}
-              disabled={deleteSegment.isPending}
-              onClick={() => deleteSegment.mutate(selectedSeg)}
-            >
-              حذف
-            </button>
-            <button className="btn" onClick={() => setModal(null)}>
-              إلغاء
-            </button>
-          </div>
-        </Modal>
-      )}
-      {modal === "image" && (
-        <Modal title="الصورة الأصلية" onClose={() => setModal(null)} wide>
-          <img src={`${API_BASE}/chapters/${chapterId}/image`} alt="" style={{ width: "100%" }} />
-        </Modal>
-      )}
+      {modal === "sources" && <SourcesModal chapterId={chapterId} onClose={() => setModal(null)} />}
     </div>
   );
 }
