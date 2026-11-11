@@ -39,12 +39,14 @@ class FakeOllama:
         self.num_ctx_used: list[int] = []
         self.system_prompts: list[str] = []
         self.reminders: list[str] = []  # consistency-retry reminder per request ("" if none)
+        self.user_messages: list[str] = []
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         if request.url.path == "/api/tags":
             return httpx.Response(200, json={"models": [{"name": m} for m in self.models]})
         body = json.loads(request.content)
         user = body["messages"][-1]["content"]
+        self.user_messages.append(user)
         user, _, reminder = user.partition("\n\nتنبيه مهم")
         self.reminders.append(reminder)
         self.system_prompts.append(body["messages"][0]["content"])

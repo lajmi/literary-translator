@@ -23,7 +23,7 @@ reported as the segment's glossary warnings.
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
@@ -44,6 +44,7 @@ from engine.translator.postprocess import postprocess
 from engine.translator.prompts import (
     MarkerMismatchError,
     build_messages,
+    format_surroundings,
     parse_translation,
 )
 from engine.translator.segmenter import (
@@ -125,10 +126,52 @@ def plan_batches(
     *,
     token_budget: int = DEFAULT_TOKEN_BUDGET,
     batch_size: int = DEFAULT_MAX_PARAGRAPHS,
+    contiguous: bool = False,
 ) -> list[list[Segment]]:
-    """The model requests a run will make: translatable segments, batched."""
+    """The model requests a run will make: translatable segments, batched. With
+    ``contiguous`` a batch never spans a gap in positions (e.g. two segments
+    inserted far apart are translated separately, each with its own neighbours)."""
     translatable = [s for s in segments if is_translatable(s.text)]
-    return group_segments(translatable, token_budget=token_budget, max_paragraphs=batch_size)
+    return group_segments(
+        translatable, token_budget=token_budget, max_paragraphs=batch_size, contiguous=contiguous
+    )
+
+
+@dataclass(frozen=True)
+class Surroundings:
+    """The paragraphs around a batch: context for the model, never translated."""
+
+    before_source: str | None = None
+    before_translation: str | None = None
+    after_source: str | None = None
+
+
+SurroundingsFor = Callable[[Sequence[Segment]], Surroundings]
+
+
+def db_surroundings(conn: sqlite3.Connection, chapter_id: int) -> SurroundingsFor:
+    """Neighbours by position, read when each batch starts, so a segment translated
+    earlier in the same run is seen with its new translation."""
+
+    def neighbours(group: Sequence[Segment]) -> Surroundings:
+        first, last = min(s.index for s in group), max(s.index for s in group)
+        before = conn.execute(
+            "SELECT source_text, final_text, machine_text FROM segments WHERE chapter_id = ? "
+            "AND deleted_at IS NULL AND position < ? ORDER BY position DESC LIMIT 1",
+            (chapter_id, first),
+        ).fetchone()
+        after = conn.execute(
+            "SELECT source_text FROM segments WHERE chapter_id = ? "
+            "AND deleted_at IS NULL AND position > ? ORDER BY position LIMIT 1",
+            (chapter_id, last),
+        ).fetchone()
+        return Surroundings(
+            before["source_text"] if before else None,
+            (before["final_text"] or before["machine_text"]) if before else None,
+            after["source_text"] if after else None,
+        )
+
+    return neighbours
 
 
 async def translate_segments(
@@ -139,8 +182,11 @@ async def translate_segments(
     context_budget: int = DEFAULT_BUDGET,
     token_budget: int = DEFAULT_TOKEN_BUDGET,
     batch_size: int = DEFAULT_MAX_PARAGRAPHS,
+    surroundings: SurroundingsFor | None = None,
+    contiguous: bool = False,
 ) -> AsyncIterator[Progress]:
-    """Translate ``segments`` (no DB access). ``batch_size`` caps paragraphs per request."""
+    """Translate ``segments`` (no DB access of its own). ``batch_size`` caps paragraphs
+    per request; ``surroundings`` gives each request its neighbouring paragraphs."""
     total = len(segments)
     done = failed = flagged = retries = gender_flagged = gender_detected = 0
     all_tokens = all_ns = all_requests = 0
@@ -153,14 +199,19 @@ async def translate_segments(
             "gender_detected": gender_detected, "retries": retries,
         }  # fmt: skip
 
-    def messages(paragraphs: list[str], extra: str = "") -> list[dict[str, str]]:
-        context = build_context(memory, paragraphs, context_budget).text if memory else ""
-        return build_messages(paragraphs, context, extra)
+    def messages(group: list[Segment], extra: str = "") -> list[dict[str, str]]:
+        paragraphs = [s.text for s in group]
+        near = surroundings(group) if surroundings else Surroundings()
+        # names in the neighbours (e.g. who "he" is) also select memory entries
+        seen = paragraphs + [t for t in (near.before_source, near.after_source) if t]
+        context = build_context(memory, seen, context_budget).text if memory else ""
+        around = format_surroundings(near.before_source, near.before_translation, near.after_source)
+        return build_messages(paragraphs, context, extra, around)
 
     async def translate_one(seg: Segment, extra: str = "") -> AsyncIterator[Progress | str]:
         """Single-paragraph request: yields token events, then the clean text."""
         reply = ""
-        async for item in _stream(client, messages([seg.text], extra)):
+        async for item in _stream(client, messages([seg], extra)):
             if isinstance(item, str):
                 yield Progress("token", **counts(), text=item)
             else:
@@ -219,11 +270,14 @@ async def translate_segments(
             done += 1
             yield Progress("segment", **counts(), position=seg.index, text=seg.text, skipped=True)
 
-    for group in plan_batches(segments, token_budget=token_budget, batch_size=batch_size):
+    batches = plan_batches(
+        segments, token_budget=token_budget, batch_size=batch_size, contiguous=contiguous
+    )
+    for group in batches:
         results = []
         texts: list[str] | None = None
         try:
-            async for item in _stream(client, messages([s.text for s in group])):
+            async for item in _stream(client, messages(group)):
                 if isinstance(item, str):
                     yield Progress("token", **counts(), text=item)
                 else:
@@ -314,6 +368,8 @@ async def translate_chapter(
         context_budget=context_budget,
         token_budget=token_budget,
         batch_size=batch_size,
+        surroundings=db_surroundings(conn, chapter_id),
+        contiguous=True,
     ):
         if ev.event == "segment":
             db.save_machine_text(

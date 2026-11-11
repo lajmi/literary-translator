@@ -127,6 +127,7 @@ def group_segments(
     segments: list[Segment],
     token_budget: int = DEFAULT_TOKEN_BUDGET,
     max_paragraphs: int = DEFAULT_MAX_PARAGRAPHS,
+    contiguous: bool = False,
 ) -> list[list[Segment]]:
     """Batch consecutive segments so each batch's estimated source tokens stay
     within ``token_budget``. A single over-long paragraph gets its own batch."""
@@ -135,7 +136,8 @@ def group_segments(
     used = 0
     for seg in segments:
         cost = estimate_tokens(seg.text)
-        if current and (used + cost > token_budget or len(current) >= max_paragraphs):
+        gap = contiguous and current and seg.index != current[-1].index + 1
+        if current and (gap or used + cost > token_budget or len(current) >= max_paragraphs):
             groups.append(current)
             current, used = [], 0
         current.append(seg)

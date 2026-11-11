@@ -199,6 +199,7 @@ def register_segment_routes(
                         [Segment(seg.position, seg.source_text, seg.kind)],  # type: ignore[arg-type]
                         memory=memory,
                         context_budget=settings.context_budget,
+                        surroundings=pipeline.db_surroundings(conn, seg.chapter_id),
                     )
                 ]
             except OllamaError as exc:

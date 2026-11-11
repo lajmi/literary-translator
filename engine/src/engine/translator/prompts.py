@@ -45,14 +45,40 @@ def format_paragraphs(paragraphs: Sequence[str]) -> str:
     return "\n\n".join(f"[[{i}]]\n{p}" for i, p in enumerate(paragraphs, start=1))
 
 
+NEIGHBOUR_CHARS = 500  # longer neighbours are shortened, to keep the prompt small
+
+
+def _clip(text: str) -> str:
+    return text if len(text) <= NEIGHBOUR_CHARS else text[:NEIGHBOUR_CHARS].rsplit(" ", 1)[0] + " …"
+
+
+def format_surroundings(
+    before_source: str | None, before_translation: str | None, after_source: str | None
+) -> str:
+    """Neighbouring paragraphs, for understanding only (not to be translated)."""
+    lines = []
+    if before_source:
+        lines.append(f"الفقرة السابقة: {_clip(before_source)}")
+        if before_translation:
+            lines.append(f"وترجمتها المعتمدة: {_clip(before_translation)}")
+    if after_source:
+        lines.append(f"الفقرة التالية: {_clip(after_source)}")
+    if not lines:
+        return ""
+    return "سياق للفهم فقط (لا تترجمه ولا تُعِده):\n" + "\n".join(lines)
+
+
 def build_messages(
-    paragraphs: Sequence[str], context: str = "", reminder: str = ""
+    paragraphs: Sequence[str], context: str = "", reminder: str = "", surroundings: str = ""
 ) -> list[dict[str, str]]:
     """Chat messages for translating ``paragraphs`` (in order) in one request.
-    ``reminder`` is appended to the user message (used for consistency retries)."""
+    ``surroundings`` (neighbouring paragraphs) goes before the text; ``reminder``
+    is appended to the user message (used for consistency retries)."""
     if not paragraphs:
         raise ValueError("paragraphs must not be empty")
     user = f"{USER_PREFIX}\n\n{format_paragraphs(paragraphs)}"
+    if surroundings:
+        user = f"{surroundings}\n\n{user}"
     if reminder:
         user += f"\n\n{reminder}"
     return [
