@@ -12,13 +12,25 @@
   "app": {
     "windows": [
       {
-        "title": "Literary Translator",
-        "width": 800,
-        "height": 600
+        "title": "مترجم أدبي",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 1100,
+        "minHeight": 700
       }
     ],
     "security": {
-      "csp": null
+      "csp": {
+        "default-src": "'self'",
+        "connect-src": "'self' ipc: http://ipc.localhost http://127.0.0.1:8765",
+        "img-src": "'self' data: blob: asset: http://asset.localhost http://127.0.0.1:8765",
+        "style-src": "'self' 'unsafe-inline'",
+        "font-src": "'self' data:"
+      },
+      "assetProtocol": {
+        "enable": true,
+        "scope": ["**/*.jpg", "**/*.jpeg", "**/*.webp", "**/*.JPG", "**/*.JPEG", "**/*.WEBP"]
+      }
     }
   },
   "bundle": {
