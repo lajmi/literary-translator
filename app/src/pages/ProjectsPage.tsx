@@ -142,10 +142,7 @@ export default function ProjectsPage() {
     );
   }, [projects.data, query]);
 
-  const open = (p: ProjectSummary) => {
-    const target = p.last_edit?.chapter_id ?? p.chapters[0]?.id;
-    navigate(target ? `/editor/${p.id}/${target}` : `/editor/${p.id}`);
-  };
+  const open = (p: ProjectSummary) => navigate(`/projects/${p.id}`);
 
   return (
     <div className="page">

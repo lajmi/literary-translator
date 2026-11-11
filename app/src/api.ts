@@ -76,6 +76,7 @@ export interface ChapterProgress {
   counts: Partial<Record<SegmentStatus, number>>;
   approved: boolean;
   has_image: boolean;
+  created_at: string; // UTC "YYYY-MM-DD HH:MM:SS"
 }
 
 export interface LastEdit {

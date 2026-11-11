@@ -792,6 +792,12 @@ table.data {
 .data tr:last-child td {
   border-bottom: 0;
 }
+.data.clickable tbody tr {
+  cursor: pointer;
+}
+.data.clickable tbody tr:hover td {
+  background: #fafbfb;
+}
 .data .row-actions {
   white-space: nowrap;
   text-align: left;

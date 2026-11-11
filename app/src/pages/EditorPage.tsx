@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Navigate, useNavigate, useParams, useSearchParams } from "react-router";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router";
 import {
+  del,
   displayed,
   get,
   post,
@@ -15,11 +16,12 @@ import {
   type TermEntry,
 } from "../api";
 import { API_BASE } from "../config";
-import { ImageIcon, RefreshIcon, SearchIcon } from "../components/Icons";
+import { ImageIcon, PlusIcon, RefreshIcon, SearchIcon } from "../components/Icons";
 import { useHealth } from "../components/Layout";
 import Modal from "../components/Modal";
 import { chapters as chaptersLabel } from "../lib/arabic";
 import { useSaveQueue } from "../lib/saveQueue";
+import AddSegmentForm from "./editor/AddSegmentForm";
 import HistoryModal, { useRevisions } from "./editor/HistoryModal";
 import SegmentRow from "./editor/SegmentRow";
 import SidePanel from "./editor/SidePanel";
@@ -66,7 +68,9 @@ function ChapterColumn({ project, chapterId }: { project?: ProjectSummary; chapt
   const list = (project?.chapters ?? []).filter((c) => !q || c.title.toLowerCase().includes(q.toLowerCase()));
   return (
     <aside className="chapters">
-      <div className="ptitle">{project?.title ?? "…"}</div>
+      <Link to={project ? `/projects/${project.id}` : "/"} className="ptitle" style={{ color: "inherit", textDecoration: "none" }} title="جدول الفصول">
+        {project?.title ?? "…"}
+      </Link>
       <div className="muted" style={{ fontSize: 12, padding: "2px 6px" }}>
         {project ? chaptersLabel(project.chapters_total) : ""}
       </div>
@@ -118,7 +122,8 @@ export default function EditorPage() {
   const [translating, setTranslating] = useState<Set<number>>(new Set()); // positions
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
-  const [modal, setModal] = useState<"history" | "image" | null>(null);
+  const [modal, setModal] = useState<"history" | "image" | "delete" | null>(null);
+  const [adding, setAdding] = useState<{ after: number | null } | null>(null); // null after = end
   const abort = useRef<AbortController | null>(null);
 
   const segments: Segment[] = useMemo(
@@ -224,10 +229,34 @@ export default function EditorPage() {
     },
   });
 
+  const addSegment = useMutation({
+    mutationFn: ({ text, after }: { text: string; after: number | null }) =>
+      post<Segment>(`/chapters/${chapterId}/segments`, {
+        source_text: text,
+        ...(after !== null ? { after_segment_id: after } : {}),
+      }),
+    onSuccess: (seg) => {
+      setAdding(null);
+      setSelected(seg.id);
+      refreshAll();
+    },
+  });
+
+  const deleteSegment = useMutation({
+    mutationFn: (seg: Segment) => del(`/segments/${seg.id}`),
+    onSuccess: (_r, seg) => {
+      const i = segments.findIndex((s) => s.id === seg.id);
+      const next = segments[i + 1] ?? segments[i - 1];
+      setSelected(next?.id);
+      setModal(null);
+      refreshAll();
+    },
+  });
+
   // Keyboard: Up/Down select, Enter edit, Ctrl+Enter approve (Esc is handled while editing).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (editing !== undefined || modal) return;
+      if (editing !== undefined || modal || adding) return;
       const target = e.target as HTMLElement;
       if (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;
       const i = segments.findIndex((s) => s.id === selected);
@@ -247,7 +276,7 @@ export default function EditorPage() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [segments, selected, selectedSeg, editing, modal, approve, translating]);
+  }, [segments, selected, selectedSeg, editing, modal, adding, approve, translating]);
 
   if (!chapterId) {
     const first = project?.chapters[0];
@@ -320,29 +349,78 @@ export default function EditorPage() {
           </div>
           {chapter.isLoading && <div className="empty">…</div>}
           {segments.map((seg) => (
-            <SegmentRow
-              key={seg.id}
-              seg={seg}
-              selected={seg.id === selected}
-              editing={seg.id === editing}
-              translating={translating.has(seg.position)}
-              unsaved={saver.isPending(seg.id)}
-              forms={forms.data ?? []}
-              alternatives={seg.id === selected ? alternatives : []}
-              onSelect={() => setSelected(seg.id)}
-              onEdit={() => setEditing(seg.id)}
-              onStopEdit={() => setEditing(undefined)}
-              onSave={(text) => save(seg, { final_text: text })}
-              onApprove={(text) => approve(seg, text)}
-              onRetranslate={() => retranslate.mutate(seg)}
-            />
+            <Fragment key={seg.id}>
+              <SegmentRow
+                seg={seg}
+                selected={seg.id === selected}
+                editing={seg.id === editing}
+                translating={translating.has(seg.position)}
+                unsaved={saver.isPending(seg.id)}
+                forms={forms.data ?? []}
+                alternatives={seg.id === selected ? alternatives : []}
+                onSelect={() => setSelected(seg.id)}
+                onEdit={() => setEditing(seg.id)}
+                onStopEdit={() => setEditing(undefined)}
+                onSave={(text) => save(seg, { final_text: text })}
+                onApprove={(text) => approve(seg, text)}
+                onRetranslate={() => retranslate.mutate(seg)}
+                onAddAfter={() => (setAdding({ after: seg.id }), addSegment.reset())}
+                onDelete={() => (setSelected(seg.id), setModal("delete"))}
+              />
+              {adding?.after === seg.id && (
+                <AddSegmentForm
+                  label="مقطع جديد بعد هذا المقطع"
+                  busy={addSegment.isPending}
+                  error={addSegment.error?.message}
+                  onSave={(text) => addSegment.mutate({ text, after: seg.id })}
+                  onCancel={() => setAdding(null)}
+                />
+              )}
+            </Fragment>
           ))}
+          {adding?.after === null ? (
+            <AddSegmentForm
+              label="مقطع جديد في نهاية الفصل"
+              busy={addSegment.isPending}
+              error={addSegment.error?.message}
+              onSave={(text) => addSegment.mutate({ text, after: null })}
+              onCancel={() => setAdding(null)}
+            />
+          ) : (
+            chapter.data && (
+              <button className="btn" onClick={() => (setAdding({ after: null }), addSegment.reset())}>
+                <PlusIcon /> إضافة مقطع في نهاية الفصل
+              </button>
+            )
+          )}
         </div>
       </section>
       <SidePanel segmentId={selected} projectId={projectId} />
 
       {modal === "history" && selected !== undefined && (
         <HistoryModal segmentId={selected} onClose={() => setModal(null)} />
+      )}
+      {modal === "delete" && selectedSeg && (
+        <Modal title="حذف المقطع" onClose={() => setModal(null)}>
+          <p className="ltr en" style={{ background: "var(--bg)", padding: 12, borderRadius: 8 }}>
+            {selectedSeg.source_text}
+          </p>
+          <p className="muted">يختفي المقطع من الفصل ومن الترجمة، ويبقى سجلّ تعديلاته محفوظاً.</p>
+          {deleteSegment.error && <div className="error-box">{deleteSegment.error.message}</div>}
+          <div className="buttons">
+            <button
+              className="btn primary"
+              style={{ background: "var(--red)", borderColor: "var(--red)" }}
+              disabled={deleteSegment.isPending}
+              onClick={() => deleteSegment.mutate(selectedSeg)}
+            >
+              حذف
+            </button>
+            <button className="btn" onClick={() => setModal(null)}>
+              إلغاء
+            </button>
+          </div>
+        </Modal>
       )}
       {modal === "image" && (
         <Modal title="الصورة الأصلية" onClose={() => setModal(null)} wide>

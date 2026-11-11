@@ -68,7 +68,16 @@ export default function Layout() {
         </div>
         <nav className="nav">
           {NAV.map((n) => (
-            <NavLink key={n.to} to={n.to} end={n.end} title={n.label}>
+            <NavLink
+              key={n.to}
+              to={n.to}
+              end={n.end}
+              title={n.label}
+              // project pages (/projects/:id) belong to "المشاريع"
+              className={({ isActive }) =>
+                isActive || (n.to === "/" && pathname.startsWith("/projects")) ? "active" : ""
+              }
+            >
               {n.icon}
               {!rail && n.label}
             </NavLink>

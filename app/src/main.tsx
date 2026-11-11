@@ -17,6 +17,7 @@ import { createHashRouter, RouterProvider } from "react-router";
 import Layout from "./components/Layout";
 import EditorPage, { EditorIndex } from "./pages/EditorPage";
 import MemoryPage, { MemoryIndex } from "./pages/MemoryPage";
+import ProjectPage from "./pages/ProjectPage";
 import ProjectsPage from "./pages/ProjectsPage";
 import SettingsPage from "./pages/SettingsPage";
 
@@ -30,6 +31,7 @@ const router = createHashRouter([
     element: <Layout />,
     children: [
       { path: "/", element: <ProjectsPage /> },
+      { path: "/projects/:projectId", element: <ProjectPage /> },
       { path: "/editor", element: <EditorIndex /> },
       { path: "/editor/:projectId/:chapterId?", element: <EditorPage /> },
       { path: "/memory", element: <MemoryIndex /> },

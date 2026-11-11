@@ -33,3 +33,8 @@ export function timeOf(utc: string): string {
   const d = new Date(utc.replace(" ", "T") + "Z");
   return d.toLocaleString("ar", { dateStyle: "medium", timeStyle: "short" });
 }
+
+export function dateOf(utc: string): string {
+  const d = new Date(utc.replace(" ", "T") + "Z");
+  return d.toLocaleDateString("ar", { year: "numeric", month: "long", day: "numeric" });
+}
