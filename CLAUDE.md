@@ -179,7 +179,23 @@ The CLI forces UTF-8 output itself.
 | POST | `/projects` | `{"title": ...}` |
 | POST | `/chapters/import` | `{"project_id", "path", "title"?}`: a local file path (from the Tauri file dialog) |
 | POST | `/chapters/{id}/translate` | `?retranslate=true` optional; streams NDJSON `Progress` events (`start`, `token`, `group`, `done`, or `error`) |
-| GET | `/chapters/{id}` | chapter + segments |
+| GET | `/chapters/{id}` | chapter + segments (`has_image`) |
+| POST | `/chapters/import-image` | `{"project_id", "file_name", "png_base64"}`: image converted to PNG by the app (JPG/WebP) |
+| GET | `/chapters/{id}/image` | original image of a screenshot chapter (stored in `<data dir>/images`) |
+| GET | `/projects`, `/projects/{id}/progress`, `/continue` | dashboard: progress per chapter, status new/active/paused, last human edit |
+| PATCH | `/segments/{id}` | `{"final_text"?, "status"?}`; every change of text writes a revision |
+| POST | `/segments/{id}/translate` | re-translate one segment with memory (replaces the displayed text; previous text kept in revisions) |
+| GET | `/segments/{id}/revisions`, `/segments/{id}/context` | edit history; names/terms found, style rules, suggestions |
+| GET | `/settings` | read-only effective settings |
+| … | `/projects/{id}/memory/...`, `/memory/global/...` | novel memory (see `api_memory.py`; CSV `import`/`export` take a path) |
+
+CORS allows only the Tauri origins (`http://localhost:1420`, `tauri://localhost`,
+`http://tauri.localhost`). `GET /` redirects to `/docs`.
+
+**Revisions are training data (Phase 5): never skip them.** Every change of a segment's
+text writes a row: `before`, `after`, `source` (`user` | `model`), `model`, `created_at`.
+Human edits are recorded when the text actually changes; machine drafts and one-segment
+re-translations are recorded with the model name.
 
 ### Tests and lint (from `engine/`)
 
@@ -196,9 +212,28 @@ Tests never need a GPU or a running Ollama. Ollama is faked with `httpx.MockTran
 
 ```
 npm install
-npm run tauri dev       # dev window with hot reload
+npm run tauri dev       # dev window with hot reload (start the engine first: uv run engine serve)
 npm run tauri build     # release bundle
+npm run build           # type-check + build the frontend only (what CI runs)
 ```
+
+The app is the Arabic RTL UI from the approved design (`مترجم أدبي — تصميم الواجهة.pdf`):
+- `src/config.ts` is the only place that knows the engine URL (Phase 7: sidecar).
+- `src/api.ts` has typed API calls and the NDJSON stream reader.
+- Pages: `ProjectsPage` (dashboard), `EditorPage` (+ `editor/SegmentRow`, `SidePanel`,
+  `HistoryModal`), `MemoryPage` (+ `memory/EntryForm`), `SettingsPage`.
+- **No data loss:** `lib/saveQueue.ts` applies edits optimistically and persists them in
+  localStorage until PATCH succeeds. Network errors and 5xx retry every 3 s; the editor
+  shows "غير محفوظ (n)" and an offline banner.
+- **Imports:** native dialog (`@tauri-apps/plugin-dialog`) → path. JPG/WebP are read
+  through the asset protocol (scope: those extensions only), drawn on a canvas and
+  uploaded as PNG, so the engine still needs no image library.
+- **Offline:** fonts are bundled with @fontsource (Amiri for Arabic text, IBM Plex Sans
+  Arabic for the UI, Source Serif 4 for English). The CSP in `tauri.conf.json` allows
+  only the app, Tauri IPC and the local engine. No CDN, ever.
+- **Keyboard:** Up/Down select, Enter edit, Ctrl+Enter approve, Esc cancel edit.
+- Dependencies allowed: react, react-router, @tanstack/react-query, @fontsource/*, Tauri
+  API and the dialog plugin. Ask before adding others; no UI framework (plain CSS).
 
 Linux needs the WebKitGTK dev packages (`libwebkit2gtk-4.1-dev`, `librsvg2-dev`,
 `libayatana-appindicator3-dev`, `build-essential`). Windows needs the MSVC build tools and
@@ -217,7 +252,8 @@ env -u GTK_PATH -u GTK_EXE_PREFIX -u GTK_IM_MODULE_FILE -u GSETTINGS_SCHEMA_DIR 
     XDG_CONFIG_DIRS="$XDG_CONFIG_DIRS_VSCODE_SNAP_ORIG" npm run tauri dev
 ```
 
-CI (`.github/workflows/ci.yml`) runs engine lint and tests on ubuntu-latest and windows-latest.
+CI (`.github/workflows/ci.yml`) runs engine lint and tests on ubuntu-latest and windows-latest,
+and type-checks and builds the frontend on ubuntu-latest.
 
 ## Rules
 
