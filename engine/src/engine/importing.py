@@ -126,6 +126,25 @@ async def read_item(
     return FileText(item, text, [Page(item.name, data, "ocr")])
 
 
+def combine_texts(files: Sequence[FileText]) -> str:
+    """Text of several files in order. Consecutive images (e.g. scrolling screenshots
+    of one chapter) usually overlap, so their texts are merged like the tiles of one
+    tall image: lines repeated at the border are kept once."""
+    parts: list[str] = []
+    images: list[str] = []
+    for f in files:
+        if f.item.suffix == ".png":
+            images.append(f.text)
+            continue
+        if images:
+            parts.append(ocr.merge_tile_texts(images))
+            images = []
+        parts.append(f.text)
+    if images:
+        parts.append(ocr.merge_tile_texts(images))
+    return join_pages(parts)
+
+
 def store_chapter(
     conn: sqlite3.Connection,
     project_id: int,
@@ -135,7 +154,7 @@ def store_chapter(
 ) -> tuple[db.Chapter, int]:
     """Create one chapter from ``files`` (in order) and store their pages.
     Returns the chapter and its number of segments."""
-    text = join_pages([f.text for f in files])
+    text = combine_texts(files)
     segments = segment_chapter(text)
     if not segments:
         raise ValueError(f"{', '.join(f.item.name for f in files)}: no text found")

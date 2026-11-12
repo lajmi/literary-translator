@@ -12,7 +12,7 @@ from engine import cli, db
 from engine.api import create_app
 from engine.config import Settings
 from engine.fileio.png import PngInfo
-from engine.importing import join_pages, natural_key
+from engine.importing import FileText, ImportItem, combine_texts, join_pages, natural_key
 
 
 class FakeVision:
@@ -145,3 +145,27 @@ def test_cli_imports_several_files(tmp_path, capsys):
         "From b10.txt.",
     ]
     conn.close()
+
+
+def test_overlapping_screenshots_are_merged_without_duplicates():
+    """Found in a real run: two scrolling screenshots of one chapter repeated the
+    paragraph at their border."""
+    top = (
+        "Chapter 1\n\nA frail young man sat on a rusty bench.\n\n"
+        "Giving the cup an intense look, he sighed."
+    )
+    bottom = 'Giving the cup an intense look, he sighed.\n\n"Tsk. What a rip-off."'
+    note = "A typed note between the screenshots."
+    files = [
+        FileText(ImportItem("a.png", png=b"x"), top),
+        FileText(ImportItem("b.png", png=b"x"), bottom),
+        FileText(ImportItem("c.txt"), note),
+    ]
+    text = combine_texts(files)
+    assert text.count("Giving the cup an intense look") == 1
+    assert (
+        text.index("rusty bench")
+        < text.index("Giving")
+        < text.index("Tsk")
+        < text.index("typed note")
+    )
