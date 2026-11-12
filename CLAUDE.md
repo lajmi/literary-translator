@@ -28,6 +28,7 @@ app/  (Tauri 2 + React + TS)  ──HTTP 127.0.0.1:8765──▶  engine/ (Pytho
 | `compare.py` | `engine compare`: runs models × batch sizes through the same core, renders a Markdown report; never writes to the DB |
 | `db.py` | stdlib `sqlite3`; plain-SQL `MIGRATIONS` list, version in `PRAGMA user_version` |
 | `fileio/` | TXT (utf-8-sig, cp1252 fallback) and DOCX import. Not called `io` (stdlib clash) |
+| `importing.py` | import one or more files (TXT, DOCX, PNG, and JPG/WebP converted to PNG by the app) as one chapter or one chapter per file, natural filename order, page images in `chapter_sources`; yields progress events (API stream and CLI) |
 | `fileio/png.py` | stdlib-only PNG reader/writer used to cut images into horizontal strips (whole rows copied, pixel format untouched; interlaced PNGs rejected) |
 | `ocr.py` | PNG → text with the local vision model (`vision_model`, default gemma3:12b). Tall images are tiled, transcribed per tile and merged (details below) |
 | `cli.py` | `engine` console script (argparse) |
@@ -145,12 +146,14 @@ On Linux, `uv`/`cargo` live in `~/.local/bin` and `~/.cargo/bin`; make sure they
 ```
 uv sync                                     # create .venv, install deps
 uv run engine new-project "Pride and Prejudice"
-uv run engine import 1 path/to/chapter1.txt # or .docx, or .png (read by the vision model; --vision-model)
+uv run engine import 1 ch1.txt ch2.docx p1.png  # natural order; --mode chapter_per_file (default) | one_chapter; --title; --vision-model
 uv run engine translate 1                   # streams tokens; --quiet, --retranslate, --batch-size N, --num-ctx N
 uv run engine show 1                        # EN │ AR side by side
 uv run engine compare 1 --models qwen3:8b gemma3:12b --batch-size 12 1 3 [--num-ctx 4096] [--start 0 --limit 20] [--out report.md]
                                             # Markdown report; DB untouched
 uv run engine projects                      # list projects/chapters
+uv run engine chapters list -p 1            # chapter table; chapters delete|restore <chapter_id>
+uv run engine trash list -p 1               # trash; `engine trash purge [--days 30]`
 uv run engine seed                          # load global style rules / phrasebook (once)
 uv run engine context 1 --batch 2           # memory block a batch would get
 uv run engine suggestions 1                 # review new names/terms of project 1
@@ -187,9 +190,13 @@ The CLI forces UTF-8 output itself.
 | POST | `/segments/{id}/translate` | re-translate one segment with memory (replaces the displayed text; previous text kept in revisions) |
 | GET | `/segments/{id}/revisions`, `/segments/{id}/context` | edit history; names/terms found, style rules, suggestions |
 | GET | `/settings` | read-only effective settings |
-| POST | `/chapters/text` | `{"project_id", "title", "sections": [...]}`: chapter typed in the app (sections with blank lines are split into paragraphs) |
-| DELETE | `/chapters/{id}`, `/segments/{id}` | soft delete (see below) |
-| POST | `/chapters/{id}/segments` | `{"source_text", "after_segment_id"?, "at_start"?}`: insert a pending segment (default: at the end) |
+| GET | `/projects/{id}/chapters` | chapter table: number, title, source_type, pages, counts by status, created_at, updated_at |
+| POST | `/projects/{id}/chapters` | `{"title", "sections": [...]}`: typed chapter. Exactly one section with blank-line paragraphs goes through the segmenter; otherwise one segment per section |
+| POST | `/projects/{id}/chapters/import` | `{"paths": [...], "images"?: [{"name", "png_base64"}], "mode": "one_chapter" \| "chapter_per_file", "title"?}`; streams NDJSON `file`, `page`, `chapter`, `error`, `done`. A failing file is reported and the others continue |
+| GET | `/chapters/{id}/sources`, `/chapters/{id}/sources/{n}/image` | pages a chapter was imported from, and their images |
+| DELETE | `/chapters/{id}` | move to the trash; `GET /projects/{id}/trash`, `POST /chapters/{id}/restore` |
+| POST | `/chapters/{id}/segments` | `{"source_text", "after_segment_id" (null = top), "final_text"?}`: insert and renumber |
+| DELETE | `/segments/{id}` | remove and renumber (revision `deleted`); `POST /segments/{id}/restore` undoes it |
 | … | `/projects/{id}/memory/...`, `/memory/global/...` | novel memory (see `api_memory.py`; CSV `import`/`export` take a path) |
 
 CORS allows only the Tauri origins (`http://localhost:1420`, `tauri://localhost`,
@@ -200,11 +207,25 @@ text writes a row: `before`, `after`, `source` (`user` | `model`), `model`, `cre
 Human edits are recorded when the text actually changes; machine drafts and one-segment
 re-translations are recorded with the model name.
 
-**Deleting is a soft delete (migration 6).** `chapters.deleted_at` / `segments.deleted_at`
-hide a chapter or segment from every query: chapter views, progress, translation,
-"continue", and the previous-chapter summary. The rows and their revisions stay for
-Phase 5, so any new query on chapters or segments must filter `deleted_at IS NULL`.
-Inserting a segment shifts later positions, hidden ones included, so the order is kept.
+**Deleting never loses learning data (migrations 6–7).**
+- **Chapters** go to the trash (`deleted_at`) and disappear from every query: views,
+  progress, translation, "continue", previous-chapter summary. After 30 days the trash
+  is emptied on engine startup or with `engine trash purge`: `purged_at` is set, the
+  chapter can't be restored, and its page images are deleted. Its segments and
+  revisions stay.
+- **Segments** are hidden (`deleted_at`) and leave the ordering: `position = -id`, with
+  the old place kept in `deleted_position` for undo. The following segments are
+  renumbered, and a revision with `action = "deleted"` records the source text
+  (`source_snapshot`) and the translation. Restoring writes `action = "restored"`.
+- Insert, delete and restore run under `BEGIN IMMEDIATE` (`db.write_transaction`), so
+  concurrent edits keep positions unique and contiguous. Shifting goes through a
+  negative range (`db._shift`).
+- Any new query on chapters or segments must filter `deleted_at IS NULL`.
+
+**Neighbour context.** Each translation request gets the paragraph before its batch
+(source and current translation) and the paragraph after it (source), marked as context
+only. Names found there also select memory entries. Translating a chapter never batches
+across a gap in positions, so segments inserted far apart are translated separately.
 
 ### Tests and lint (from `engine/`)
 
@@ -229,9 +250,18 @@ npm run build           # type-check + build the frontend only (what CI runs)
 The app is the Arabic RTL UI from the approved design (`مترجم أدبي — تصميم الواجهة.pdf`):
 - `src/config.ts` is the only place that knows the engine URL (Phase 7: sidecar).
 - `src/api.ts` has typed API calls and the NDJSON stream reader.
-- Pages: `ProjectsPage` (dashboard; a card opens `ProjectPage`, the chapter table with
-  date added, status, delete, "add chapter by typing" and "upload file"), `EditorPage` (+ `editor/SegmentRow`, `SidePanel`,
-  `HistoryModal`), `MemoryPage` (+ `memory/EntryForm`), `SettingsPage`.
+- Pages (design screens 1–6):
+  - `ProjectsPage`: the dashboard; a card opens `ProjectPage`.
+  - `ProjectPage`: chapter table with source, segments, status and date added; delete
+    with inline confirm and an undo toast; trash dialog.
+  - `NewChapterPage`: tabs "type or paste sections" and "upload files" (TXT, DOCX,
+    images; one chapter or one per file; live progress). "Add and start translating"
+    opens the editor with `?translate=1`.
+  - `EditorPage`: chapter column + side panel, numbered sections, delete with undo,
+    "إدراج مقطع هنا" opening `editor/NewSegmentCard`, original pages
+    (`editor/SourcesModal`); also `SegmentRow`, `SidePanel`, `HistoryModal`.
+  - `MemoryPage` (+ `memory/EntryForm`) and `SettingsPage`.
+  - Toasts: `components/Toast`.
 - **No data loss:** `lib/saveQueue.ts` applies edits optimistically and persists them in
   localStorage until PATCH succeeds. Network errors and 5xx retry every 3 s; the editor
   shows "غير محفوظ (n)" and an offline banner.
