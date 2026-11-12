@@ -275,7 +275,7 @@ export interface ChapterRow {
   number: number;
   id: number;
   title: string;
-  source_type: "text" | "txt" | "docx" | "epub" | "pdf" | "image" | "mixed" | null;
+  source_type: "text" | "txt" | "docx" | "image" | "mixed" | null;
   pages: number;
   total: number;
   counts: Partial<Record<SegmentStatus, number>>;

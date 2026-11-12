@@ -12,7 +12,7 @@ export function useSources(chapterId: number) {
   });
 }
 
-/** Original pages of a chapter imported from images or a PDF. */
+/** Original pages of a chapter imported from images. */
 export default function SourcesModal({ chapterId, onClose }: { chapterId: number; onClose: () => void }) {
   const pages = (useSources(chapterId).data ?? []).filter((p) => p.has_image);
   const [current, setCurrent] = useState(0);

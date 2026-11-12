@@ -91,7 +91,7 @@ def cmd_import(args: argparse.Namespace, settings: Settings) -> int:
         if importing.needs_vision(items):
             client = ocr.vision_client(settings)
             await client.check()
-            print(f"Reading images/PDF pages with {settings.vision_model}...", file=sys.stderr)
+            print(f"Reading images with {settings.vision_model}...", file=sys.stderr)
         created: list[dict] = []
         errors = 0
         async for ev in importing.import_files(
@@ -797,7 +797,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser(
         "import",
-        help="import .txt/.docx/.png/.pdf files as chapters (images read by a vision model)",
+        help="import .txt/.docx/.png files as chapters (images read by a vision model)",
     )
     p.add_argument("project_id", type=int)
     p.add_argument("files", nargs="+", help="files, taken in natural filename order")

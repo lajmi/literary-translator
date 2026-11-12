@@ -50,10 +50,6 @@ export function sourceLabel(type: string | null, pages: number): string {
       return "TXT";
     case "docx":
       return "DOCX";
-    case "epub":
-      return "EPUB";
-    case "pdf":
-      return pages > 1 ? `PDF (${pagesLabel(pages)})` : "PDF";
     case "image":
       return pages > 1 ? `صور (${pagesLabel(pages)})` : "صورة";
     case "mixed":

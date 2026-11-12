@@ -159,7 +159,7 @@ export default function NewChapterPage() {
                     <input
                       className="ltr"
                       style={{ flex: 1, border: "1px solid var(--border-strong)", borderRadius: 8, padding: "8px 10px" }}
-                      placeholder="/path/to/file.pdf"
+                      placeholder="/path/to/chapter.txt"
                       value={manualPath}
                       onChange={(e) => setManualPath(e.target.value)}
                     />
@@ -183,7 +183,7 @@ export default function NewChapterPage() {
                 </div>
               ))}
               {!sortedPaths.length && (
-                <p className="muted">TXT أو DOCX أو PDF أو صور (PNG/JPG/WebP). تُرتَّب الملفات حسب أسمائها.</p>
+                <p className="muted">TXT أو DOCX أو صور (PNG/JPG/WebP). تُرتَّب الملفات حسب أسمائها.</p>
               )}
               <div className="radios">
                 <label>
@@ -216,9 +216,7 @@ export default function NewChapterPage() {
         <aside className="card aside-card">
           <h4>ماذا يحدث بعد الإضافة؟</h4>
           <p>النص المكتوب أو ملفات TXT وDOCX تُقسَّم إلى مقاطع مباشرة.</p>
-          <p>
-            ملف PDF فيه نص يُستخرج منه النص. أما PDF الممسوح ضوئياً والصور فيقرؤها نموذج الرؤية صفحةً صفحة.
-          </p>
+          <p>الصور (لقطات الشاشة أو صفحات مصوَّرة) يقرؤها نموذج الرؤية صورةً صورة.</p>
           <p>يمكنك مراجعة النص المستخرج وتصحيحه قبل الترجمة.</p>
         </aside>
       </div>

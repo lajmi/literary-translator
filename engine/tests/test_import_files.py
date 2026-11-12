@@ -1,4 +1,4 @@
-"""Multi-file import, natural ordering, PDF text pages vs scanned pages."""
+"""Multi-file import (TXT, DOCX, images), natural ordering, page sources."""
 
 import base64
 import json
@@ -6,14 +6,12 @@ import json
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from pdf_fixtures import TEXT_PAGE, make_pdf
 from test_png import make_png, random_rows
 
 from engine import cli, db
 from engine.api import create_app
 from engine.config import Settings
-from engine.fileio.pdf import text_to_paragraphs
-from engine.fileio.png import PngInfo, png_info
+from engine.fileio.png import PngInfo
 from engine.importing import join_pages, natural_key
 
 
@@ -59,11 +57,7 @@ def test_natural_key():
     assert sorted(names, key=natural_key) == ["ch1.txt", "ch1b.txt", "Ch2.txt", "ch10.txt"]
 
 
-def test_text_to_paragraphs_and_join_pages():
-    text = "First line of a long\nparagraph that wraps.\n12\nShort end.\n\nNext para-\ngraph here."
-    assert text_to_paragraphs(text) == (
-        "First line of a long paragraph that wraps. Short end.\n\nNext paragraph here."
-    )
+def test_join_pages():
     assert join_pages(["He walked to", "the door and left.", "", "New page."]) == (
         "He walked to the door and left.\n\nNew page."
     )
@@ -117,43 +111,20 @@ def test_one_chapter_from_several_files(env):
     assert c.get(f"/chapters/{chapter['id']}/sources/1/image").status_code == 404
 
 
-def test_pdf_text_page_vs_scanned_page(env):
-    c, vision, pid, _, tmp = env
-    pdf = tmp / "book.pdf"
-    pdf.write_bytes(make_pdf([TEXT_PAGE, {"scan": (60, 80)}, TEXT_PAGE]))
-    events = run_import(c, pid, paths=[str(pdf)])
-    assert [(e["page"], e["method"]) for e in events if e["event"] == "page"] == [
-        (1, "text"), (2, "ocr"), (3, "text")
-    ]  # fmt: skip
-    # only the scanned page went to the vision model, as a rendered page image
-    assert len(vision.images) >= 1
-    assert all(png_info(img).width > 0 for img in vision.images)
-    (chapter,) = events[-1]["chapters"]
-    segs = [s["source_text"] for s in c.get(f"/chapters/{chapter['id']}").json()["segments"]]
-    assert segs[0].startswith("It was a bright cold day in April") and "thirteen." in segs[0]
-    assert "Nobody was waiting for him at the door." in segs
-    assert any(s.startswith("Scanned text number") for s in segs)
-    row = c.get(f"/projects/{pid}/chapters").json()[0]
-    assert (row["source_type"], row["pages"]) == ("pdf", 3)
-    pages = c.get(f"/chapters/{chapter['id']}/sources").json()
-    assert [p["method"] for p in pages] == ["text", "ocr", "text"]
-    assert all(p["has_image"] for p in pages)  # every page can be shown
-    page2 = c.get(f"/chapters/{chapter['id']}/sources/2/image")
-    assert png_info(page2.content).height > png_info(page2.content).width
-
-
 def test_import_errors(env):
     c, _, pid, _, tmp = env
     (tmp / "ok.txt").write_text("Fine.", encoding="utf-8")
-    (tmp / "bad.pdf").write_bytes(b"%PDF-1.4 not really")
-    r = c.post(f"/projects/{pid}/chapters/import", json={"paths": [str(tmp / "x.epub")]})
-    assert r.status_code == 415
+    (tmp / "bad.docx").write_bytes(b"not really a docx")
+    (tmp / "book.pdf").write_bytes(b"%PDF-1.4")
+    for unsupported in ("x.epub", "book.pdf"):
+        r = c.post(f"/projects/{pid}/chapters/import", json={"paths": [str(tmp / unsupported)]})
+        assert r.status_code == 415
     r = c.post(f"/projects/{pid}/chapters/import", json={"paths": [str(tmp / "missing.txt")]})
     assert r.status_code == 400
     assert c.post(f"/projects/{pid}/chapters/import", json={}).status_code == 422
     # a broken file is reported and the others are still imported
-    events = run_import(c, pid, paths=[str(tmp / "bad.pdf"), str(tmp / "ok.txt")])
-    assert [e["name"] for e in events if e["event"] == "error"] == ["bad.pdf"]
+    events = run_import(c, pid, paths=[str(tmp / "bad.docx"), str(tmp / "ok.txt")])
+    assert [e["name"] for e in events if e["event"] == "error"] == ["bad.docx"]
     assert len(events[-1]["chapters"]) == 1
 
 

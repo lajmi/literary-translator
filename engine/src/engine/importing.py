@@ -1,13 +1,13 @@
 """Import one or more files as chapters (API and CLI).
 
-Supported: .txt, .docx, .png (vision model), .pdf (text layer, or the vision
-model for pages with too little text), and images the app has converted to PNG
-(JPG/WebP). Files are taken in natural filename order ("page2" before
-"page10"). Mode "one_chapter" concatenates them into one chapter;
-"chapter_per_file" makes one chapter per file.
+Supported: .txt, .docx, .png (read by the vision model), and images the app
+has converted to PNG (JPG/WebP). Files are taken in natural filename order
+("page2" before "page10"). Mode "one_chapter" concatenates them into one
+chapter (e.g. the screenshots of one chapter); "chapter_per_file" makes one
+chapter per file.
 
-Every page of an image or PDF is stored as a PNG (``<data dir>/images``) and
-recorded in ``chapter_sources`` so the app can show the original page.
+Every image is stored as a PNG (``<data dir>/images``) and recorded in
+``chapter_sources`` so the app can show the original page.
 """
 
 from __future__ import annotations
@@ -23,15 +23,12 @@ from engine import db, ocr
 from engine.config import Settings
 from engine.fileio import UnsupportedFileError, load_chapter
 from engine.fileio.importer import OTHER_IMAGE_SUFFIXES
-from engine.fileio.pdf import read_pdf
 from engine.fileio.png import png_info
 from engine.translator.ollama_client import OllamaClient
 from engine.translator.segmenter import segment_chapter
 
 Mode = Literal["one_chapter", "chapter_per_file"]
-SOURCE_TYPE = {".txt": "txt", ".docx": "docx", ".png": "image", ".pdf": "pdf"}
-MIN_PAGE_LETTERS = 40  # a PDF page with fewer extracted letters is read by the vision model
-PDF_OCR_MAX_RATIO = 1.0  # tile PDF pages taller than wide (book pages) for the vision model
+SOURCE_TYPE = {".txt": "txt", ".docx": "docx", ".png": "image"}
 _SENTENCE_END = re.compile(r"""[.!?…"'”’»)\]]\s*$""")
 
 
@@ -86,7 +83,7 @@ def check_items(items: Sequence[ImportItem]) -> None:
             )
         if it.suffix not in SOURCE_TYPE:
             raise UnsupportedFileError(
-                f"{it.name}: unsupported type; use .txt, .docx, .png, .pdf "
+                f"{it.name}: unsupported type; use .txt, .docx or .png "
                 "(JPG/WebP are converted to PNG by the app)"
             )
         if it.png is None and (it.path is None or not it.path.is_file()):
@@ -96,7 +93,7 @@ def check_items(items: Sequence[ImportItem]) -> None:
 
 
 def needs_vision(items: Sequence[ImportItem]) -> bool:
-    return any(it.suffix in (".png", ".pdf") for it in items)
+    return any(it.suffix == ".png" for it in items)
 
 
 def join_pages(texts: Sequence[str]) -> str:
@@ -122,32 +119,11 @@ async def read_item(
     if item.suffix in (".txt", ".docx"):
         _, text = load_chapter(item.path)  # type: ignore[arg-type]
         return FileText(item, text)
-    if item.suffix == ".png":
-        data = item.png if item.png is not None else item.path.read_bytes()  # type: ignore[union-attr]
-        text = await ocr.transcribe_png(client, data, on_tile=on_tile)  # type: ignore[arg-type]
-        events.append({"event": "page", "name": item.name, "page": 1, "method": "ocr"})
-        return FileText(item, text, [Page(item.name, data, "ocr")])
-    # PDF
-    pages: list[Page] = []
-    texts: list[str] = []
-    for page in read_pdf(item.path):  # type: ignore[arg-type]
-        letters = sum(ch.isalpha() for ch in page.text)
-        if letters >= MIN_PAGE_LETTERS:
-            texts.append(page.text)
-            pages.append(Page(item.name, page.png, "text"))
-        else:  # scanned page (or nearly empty): read it like a screenshot
-            text = await ocr.transcribe_png(
-                client,  # type: ignore[arg-type]
-                page.png,
-                max_ratio=PDF_OCR_MAX_RATIO,
-                on_tile=on_tile,
-            )
-            texts.append(text)
-            pages.append(Page(item.name, page.png, "ocr"))
-        events.append(
-            {"event": "page", "name": item.name, "page": page.number, "method": pages[-1].method}
-        )
-    return FileText(item, join_pages(texts), pages)
+    # image (PNG)
+    data = item.png if item.png is not None else item.path.read_bytes()  # type: ignore[union-attr]
+    text = await ocr.transcribe_png(client, data, on_tile=on_tile)  # type: ignore[arg-type]
+    events.append({"event": "page", "name": item.name, "page": 1, "method": "ocr"})
+    return FileText(item, text, [Page(item.name, data, "ocr")])
 
 
 def store_chapter(
@@ -168,7 +144,7 @@ def store_chapter(
     source_type = types.pop() if len(types) == 1 else "mixed"
     chapter = db.create_chapter(conn, project_id, title or default, segments, source_type)
     sources: list[db.ChapterSource] = []
-    # one source entry per page (images, PDF pages) or per text file
+    # one source entry per image or per text file
     pages = [p for f in files for p in (f.pages or [Page(f.item.name, None, "text")])]
     for n, page in enumerate(pages, start=1):
         name = None

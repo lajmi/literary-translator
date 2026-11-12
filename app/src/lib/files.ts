@@ -1,14 +1,14 @@
 /**
  * Native file dialogs and chapter import.
  *
- * TXT/DOCX/PDF/PNG are imported by path (the engine reads the file). JPG/WebP are
+ * TXT/DOCX/PNG are imported by path (the engine reads the file). JPG/WebP are
  * decoded by the webview (asset protocol + canvas) and sent as PNG, because the
  * engine decodes only PNG itself (no Pillow).
  */
 import { convertFileSrc, isTauri } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 
-export const CHAPTER_EXTENSIONS = ["txt", "docx", "pdf", "png", "jpg", "jpeg", "webp"];
+export const CHAPTER_EXTENSIONS = ["txt", "docx", "png", "jpg", "jpeg", "webp"];
 const CONVERT_TO_PNG = new Set(["jpg", "jpeg", "webp"]);
 
 export const inTauri = (): boolean => isTauri();

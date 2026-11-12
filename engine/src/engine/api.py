@@ -21,7 +21,6 @@ from engine.api_memory import register_memory_routes
 from engine.api_segments import SegmentOut, images_dir, register_segment_routes, segment_out
 from engine.config import Settings
 from engine.fileio import ImageError, UnsupportedFileError
-from engine.fileio.pdf import PdfError
 from engine.importing import ImportItem
 from engine.memory.postchapter import after_chapter
 from engine.translator.ollama_client import (
@@ -196,7 +195,7 @@ def create_app(
                 )
         except FileNotFoundError as exc:
             raise HTTPException(400, str(exc)) from exc
-        except (UnsupportedFileError, ImageError, PdfError) as exc:
+        except (UnsupportedFileError, ImageError) as exc:
             raise HTTPException(415, str(exc)) from exc
         except OllamaError as exc:
             raise HTTPException(503, str(exc)) from exc
@@ -208,7 +207,7 @@ def create_app(
 
     @app.post("/chapters/import", status_code=201)
     async def import_chapter(data: ImportIn) -> ChapterOut:
-        """Import one .txt/.docx/.png/.pdf file as a chapter."""
+        """Import one .txt/.docx/.png file as a chapter."""
         path = Path(data.path)
         return await import_single(data.project_id, data.title, ImportItem(path.name, path=path))
 
