@@ -207,7 +207,7 @@ export default function NewChapterPage() {
             <button className="btn" disabled={!canSubmit} onClick={() => submit(false)}>
               إضافة فقط
             </button>
-            <Link to={`/projects/${projectId}`} className="linklike muted">
+            <Link to={`/projects/${projectId}`} className="muted" style={{ textDecoration: "none" }}>
               إلغاء
             </Link>
           </div>
