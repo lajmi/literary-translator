@@ -3,6 +3,7 @@ example retrieval (mocked embeddings), the API, the CLI and the experiment."""
 
 import asyncio
 import sqlite3
+from contextlib import closing
 
 import pytest
 from conftest import FakeOllama, fake_embedding, marked_reply
@@ -11,7 +12,7 @@ from fastapi.testclient import TestClient
 from engine import cli, db, pipeline
 from engine.api import create_app
 from engine.config import Settings
-from engine.memory import learning, store
+from engine.memory import consistency, learning, store
 from engine.memory.context import Memory, build_context
 from engine.memory.examples import (
     Example,
@@ -233,7 +234,9 @@ def test_analyse_kinds(conn):
     for i in range(6, 9):  # a capitalised name shared by all sources: glossary
         draft_and_approve(conn, s[i], "مشت نيفس بهدوء", "مشت نيفيس بهدوء")
     found = {i.final_ar: i for i in learning.analyse(conn, pid)}
-    assert (found["اللعنة"].kind, found["اللعنة"].en) == ("glossary", "Spell")
+    spell = found["اللعنة"]  # an update of the approved term, not a new entry
+    assert (spell.kind, spell.en, spell.target_kind) == ("update", "Spell", "glossary")
+    assert (spell.target_old, spell.target_new) == ("التعويذة", "اللعنة")
     assert found["مسرعا جدا"].kind == "style" and found["مسرعا جدا"].en is None
     assert (found["نيفيس"].kind, found["نيفيس"].en) == ("glossary", "Nephis")
 
@@ -611,7 +614,7 @@ def test_cli_embed_stats_learn_approve(cli_db, capsys, monkeypatch):
     assert out.splitlines()[1].startswith("1\t2\t0 (0%)\t")
     assert cli.main(["--db", dbp, "learn", "-p", str(pid)]) == 0
     out = capsys.readouterr().out
-    assert "l1\tphrasebook\tpoliceman ← «الشرطي» → «الضابط»\t×4" in out
+    assert "l1\tphrasebook\tpoliceman ← «الشرطي» → «الضابط» (×4)" in out
     assert cli.main(["--db", dbp, "suggestions", str(pid)]) == 0
     assert "l1\tlearned phrasebook" in capsys.readouterr().out
     assert cli.main(["--db", dbp, "approve", "l1", "--ar", "الضابط"]) == 0
@@ -642,3 +645,128 @@ def test_cli_compare_with_and_without_examples(cli_db, tmp_path, monkeypatch):
     assert all("The policeman sighed.\n" not in p for p in prompts_with_examples)
     assert any("The policeman sighed again." in p for p in prompts_with_examples)
     assert "**Approved**" in report and "distance" in report
+
+
+# --- learned updates of approved entries (Phase 6) -----------------------------------
+
+
+def make_policeman(conn):
+    """The user keeps replacing «العجوز» in the approved alias «الشرطي العجوز»."""
+    pid = db.create_project(conn, "P").id
+    old = store.Alias("the old policeman", "الشرطي العجوز")
+    store.add(conn, store.Character(pid, "Officer Bo", "الضابط بو", "male", aliases=(old,)))
+    ch = make_chapter(
+        conn, pid, "C1",
+        [f"The old policeman {v} at Sunny." for v in ("stared", "smiled", "nodded")],
+    )  # fmt: skip
+    for sid in ids(conn, ch.id):
+        draft_and_approve(conn, sid, "نظر الشرطي العجوز إلى ساني", "نظر الشرطي الكهل إلى ساني")
+    return pid
+
+
+@pytest.fixture
+def policeman(conn):
+    return make_policeman(conn)
+
+
+def test_edit_inside_an_approved_form_proposes_an_entry_update(conn, policeman):
+    (item,) = learning.analyse(conn, policeman)
+    assert (item.kind, item.machine_ar, item.final_ar) == ("update", "العجوز", "الكهل")
+    assert (item.target_kind, item.target_en) == ("characters", "the old policeman")
+    assert (item.target_old, item.target_new) == ("الشرطي العجوز", "الشرطي الكهل")
+
+
+def test_approving_an_update_changes_the_alias_and_can_keep_the_old_form(conn, policeman):
+    (item,) = learning.analyse(conn, policeman)
+    entry = learning.approve(conn, item.id, keep_old=True)
+    assert entry.aliases == (
+        store.Alias("the old policeman", "الشرطي الكهل"),
+        store.Alias("the old policeman", "الشرطي العجوز"),
+    )
+    memory = Memory(characters=(entry,))
+    source = "The old policeman sighed."
+    # the new form is the approved one; the old one is still accepted
+    assert consistency.required_forms(memory, source) == [
+        ("the old policeman", ("الشرطي الكهل", "الشرطي العجوز"))
+    ]
+    assert consistency.missing_forms(memory, source, "تنهد الشرطي العجوز") == []
+    assert consistency.missing_forms(memory, source, "تنهد الشرطي القديم") == [
+        ("the old policeman", "الشرطي الكهل")
+    ]
+    block = build_context(memory, [source]).text
+    assert "الشرطي الكهل" in block and "العجوز" not in block  # the model sees the new form
+    assert learning.analyse(conn, policeman) == []  # decided: not proposed again
+
+
+def test_approving_an_update_without_keeping_the_old_form(conn, policeman):
+    (item,) = learning.analyse(conn, policeman)
+    entry = learning.approve(conn, item.id, ar="الشرطيّ الكهل")
+    assert entry.aliases == (store.Alias("the old policeman", "الشرطيّ الكهل"),)
+
+
+def test_update_of_a_name_and_of_a_term(conn):
+    pid = db.create_project(conn, "P").id
+    sunny = store.add(conn, store.Character(pid, "Sunny", "ساني", "male"))
+    term = store.add(conn, store.Term(pid, "Nightmare Spell", "تعويذة الكابوس"))
+    ch = make_chapter(
+        conn, pid, "C1",
+        [f"Sunny ran {n}." for n in "abc"] + [f"He feared the Nightmare Spell {n}." for n in "abc"],
+    )  # fmt: skip
+    s = ids(conn, ch.id)
+    for sid in s[:3]:
+        draft_and_approve(conn, sid, "ركض ساني مسرعا", "ركض صني مسرعا")
+    for sid in s[3:]:
+        draft_and_approve(conn, sid, "خشي تعويذة الكابوس", "خشي لعنة الكابوس")
+    found = {i.target_en: i for i in learning.analyse(conn, pid)}
+    assert (found["Sunny"].target_old, found["Sunny"].target_new) == ("ساني", "صني")
+    spell = found["Nightmare Spell"]
+    assert (spell.target_old, spell.target_new) == ("تعويذة الكابوس", "لعنة الكابوس")
+    learning.approve(conn, found["Sunny"].id)
+    learning.approve(conn, spell.id, keep_old=True)
+    assert store.get(conn, "characters", sunny.id).name_ar == "صني"
+    t = store.get(conn, "glossary", term.id)
+    assert (t.term_ar, t.aliases) == ("لعنة الكابوس", ("تعويذة الكابوس",))
+
+
+def test_update_keeps_the_forms_own_clitics(conn):
+    pid = db.create_project(conn, "P").id
+    store.add(conn, store.Term(pid, "Spell", "التعويذة"))
+    ch = make_chapter(conn, pid, "C1", [f"By the Spell {n}." for n in "abc"])
+    for sid in ids(conn, ch.id):  # «بالتعويذة» → «باللعنة»: key تعويذة→لعنة
+        draft_and_approve(conn, sid, "هلك بالتعويذة", "هلك باللعنة")
+    (item,) = learning.analyse(conn, pid)
+    assert (item.kind, item.target_new) == ("update", "اللعنة")
+
+
+def test_update_is_refused_if_the_entry_changed_and_can_become_a_new_entry(conn, policeman):
+    (item,) = learning.analyse(conn, policeman)
+    (c,) = store.list_entries(conn, "characters", policeman)
+    store.update(conn, "characters", c.id, aliases=())
+    with pytest.raises(store.InvalidEntryError, match="no longer"):
+        learning.approve(conn, item.id)
+    entry = learning.approve(conn, item.id, kind="phrasebook", en="old")
+    assert isinstance(entry, store.Phrase) and entry.phrase_ar == "الكهل"
+
+
+def test_learned_update_kind_needs_a_target(conn):
+    pid = db.create_project(conn, "P").id
+    with pytest.raises(sqlite3.IntegrityError, match="target"):
+        conn.execute(
+            "INSERT INTO learned_suggestions (project_id, key, kind, machine_ar, final_ar, count) "
+            "VALUES (?, 'a→b', 'update', 'a', 'b', 3)",
+            (pid,),
+        )
+
+
+def test_api_approves_an_update_keeping_the_old_form(tmp_path, monkeypatch):
+    path = tmp_path / "lib.db"
+    with closing(db.connect(path)) as conn:
+        pid = make_policeman(conn)
+    client = TestClient(create_app(Settings(db_path=path), transport=FakeOllama().transport))
+    (item,) = client.post(f"/projects/{pid}/learned/analyse").json()
+    assert (item["kind"], item["target_old"], item["target_new"]) == (
+        "update", "الشرطي العجوز", "الشرطي الكهل",
+    )  # fmt: skip
+    r = client.post(f"/projects/{pid}/learned/{item['id']}/approve", json={"keep_old": True})
+    assert r.status_code == 200, r.text
+    assert [a["ar"] for a in r.json()["entry"]["aliases"]] == ["الشرطي الكهل", "الشرطي العجوز"]

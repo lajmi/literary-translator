@@ -16,6 +16,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
+from engine.search import fold_ar
 from engine.translator.segmenter import Segment as SourceSegment
 from engine.translator.segmenter import classify
 
@@ -278,6 +279,58 @@ MIGRATIONS: list[str] = [
       OR NEW.status NOT IN ('approved', 'suggested', 'rejected')
     BEGIN SELECT RAISE(ABORT, 'invalid learned suggestion kind or status'); END;
     """,
+    # 9 — learned suggestions that correct an approved character/term form: kind
+    # 'update' names the entry and its old and proposed Arabic forms.
+    """
+    ALTER TABLE learned_suggestions ADD COLUMN target_kind TEXT;  -- characters | glossary
+    ALTER TABLE learned_suggestions ADD COLUMN target_id INTEGER;
+    ALTER TABLE learned_suggestions ADD COLUMN target_en TEXT;    -- name, alias or term
+    ALTER TABLE learned_suggestions ADD COLUMN target_old TEXT;   -- approved Arabic form
+    ALTER TABLE learned_suggestions ADD COLUMN target_new TEXT;   -- proposed Arabic form
+    DROP TRIGGER learned_valid_insert;
+    DROP TRIGGER learned_valid_update;
+    CREATE TRIGGER learned_valid_insert BEFORE INSERT ON learned_suggestions
+    WHEN NEW.kind NOT IN ('glossary', 'phrasebook', 'style', 'update')
+      OR NEW.status NOT IN ('approved', 'suggested', 'rejected')
+      OR (NEW.kind = 'update') != (COALESCE(NEW.target_kind, '') IN ('characters', 'glossary'))
+    BEGIN SELECT RAISE(ABORT, 'invalid learned suggestion kind, status or target'); END;
+    CREATE TRIGGER learned_valid_update BEFORE UPDATE ON learned_suggestions
+    WHEN NEW.kind NOT IN ('glossary', 'phrasebook', 'style', 'update')
+      OR NEW.status NOT IN ('approved', 'suggested', 'rejected')
+      OR (NEW.kind = 'update') != (COALESCE(NEW.target_kind, '') IN ('characters', 'glossary'))
+    BEGIN SELECT RAISE(ABORT, 'invalid learned suggestion kind, status or target'); END;
+    """,
+    # 10 — full-text search across chapters (FTS5). English source with unicode61
+    # (prefix queries); the displayed Arabic folded by lt_fold_ar() (diacritics,
+    # alef/hamza, taa marbuta, alef maqsura; registered by connect()) with the
+    # trigram tokenizer, so a word is found inside و/ب/ال-prefixed forms. Rows are
+    # keyed by segment id and kept in sync by triggers; deleted segments and
+    # chapters are filtered at query time. A future rebuild of `segments` must
+    # recreate these triggers.
+    """
+    CREATE VIRTUAL TABLE search_en USING fts5(en, tokenize = 'unicode61 remove_diacritics 2');
+    CREATE VIRTUAL TABLE search_ar USING fts5(ar, tokenize = 'trigram');
+    INSERT INTO search_en (rowid, en) SELECT id, source_text FROM segments;
+    INSERT INTO search_ar (rowid, ar)
+        SELECT id, lt_fold_ar(COALESCE(final_text, machine_text, '')) FROM segments;
+    CREATE TRIGGER segments_search_insert AFTER INSERT ON segments BEGIN
+        INSERT INTO search_en (rowid, en) VALUES (NEW.id, NEW.source_text);
+        INSERT INTO search_ar (rowid, ar)
+            VALUES (NEW.id, lt_fold_ar(COALESCE(NEW.final_text, NEW.machine_text, '')));
+    END;
+    CREATE TRIGGER segments_search_update
+    AFTER UPDATE OF source_text, machine_text, final_text ON segments BEGIN
+        DELETE FROM search_en WHERE rowid = OLD.id;
+        DELETE FROM search_ar WHERE rowid = OLD.id;
+        INSERT INTO search_en (rowid, en) VALUES (NEW.id, NEW.source_text);
+        INSERT INTO search_ar (rowid, ar)
+            VALUES (NEW.id, lt_fold_ar(COALESCE(NEW.final_text, NEW.machine_text, '')));
+    END;
+    CREATE TRIGGER segments_search_delete AFTER DELETE ON segments BEGIN
+        DELETE FROM search_en WHERE rowid = OLD.id;
+        DELETE FROM search_ar WHERE rowid = OLD.id;
+    END;
+    """,
 ]
 
 
@@ -333,6 +386,8 @@ def connect(path: Path | str) -> sqlite3.Connection:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
+    # used by the search-index triggers (migration 10)
+    conn.create_function("lt_fold_ar", 1, fold_ar, deterministic=True)
     conn.execute("PRAGMA foreign_keys = ON")
     migrate(conn, backup_of=None if path == ":memory:" else Path(path))
     return conn

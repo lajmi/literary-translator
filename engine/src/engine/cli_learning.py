@@ -90,23 +90,33 @@ def cmd_learn(args: argparse.Namespace, settings: Settings) -> int:
               f"{args.min_count} or more approved segments).")  # fmt: skip
         return 0
     for item in items:
-        en = f"{item.en} ← " if item.en else ""
-        print(
-            f"l{item.id}\t{item.kind}\t{en}«{item.machine_ar}» → «{item.final_ar}»\t×{item.count}"
-        )
+        print(f"l{item.id}\t{item.kind}\t{describe(item)}")
         if args.examples:
             for sid in item.examples[:3]:
                 if sid in pairs:
                     print(f"\t  EN: {pairs[sid].source_text[:120]}")
     print(
-        "\nApprove: engine approve l<id> [--ar ...]   Reject: engine reject l<id>", file=sys.stderr
+        "\nApprove: engine approve l<id> [--ar ...] [--keep-old]   Reject: engine reject l<id>",
+        file=sys.stderr,
     )
     return 0
 
 
-def approve_learned(conn, learned_id: int, ar: str | None) -> int:
+def describe(item: learning.Learned) -> str:
+    """One line: the substitution, or for an update the entry and its two forms."""
+    if item.kind == "update":
+        what = "character" if item.target_kind == "characters" else "term"
+        return (
+            f"update {what} {item.target_en}: «{item.target_old}» → «{item.target_new}» "
+            f"(×{item.count}; --keep-old keeps «{item.target_old}» accepted)"
+        )
+    en = f"{item.en} ← " if item.en else ""
+    return f"{en}«{item.machine_ar}» → «{item.final_ar}» (×{item.count})"
+
+
+def approve_learned(conn, learned_id: int, ar: str | None, keep_old: bool = False) -> int:
     try:
-        entry = learning.approve(conn, learned_id, ar=ar)
+        entry = learning.approve(conn, learned_id, ar=ar, keep_old=keep_old)
     except KeyError as exc:
         return _die(str(exc.args[0]))
     except store.InvalidEntryError as exc:

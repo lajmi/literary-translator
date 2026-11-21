@@ -3,3 +3,5 @@
 *.ico binary
 *.icns binary
 *.docx binary
+*.woff binary
+*.epub binary

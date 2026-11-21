@@ -179,7 +179,14 @@ def _character_line(hit: CharacterHit) -> str:
     note = gender_note(c.gender, c.name_ar)
     if note:
         line += f" — {note}"
-    aliases = [f"{en} ← {ar}" for en, ar in hit.forms if en != c.name_en]
+    # one Arabic form per English alias: the first (approved) one; later forms with
+    # the same English are accepted alternatives, not shown to the model
+    shown = {c.name_en.casefold()}
+    aliases = []
+    for en, ar in hit.forms:
+        if en.casefold() not in shown:
+            shown.add(en.casefold())
+            aliases.append(f"{en} ← {ar}")
     if aliases:
         line += "؛ ويُسمّى أيضًا: " + "، ".join(aliases)
     return line

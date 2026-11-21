@@ -59,11 +59,23 @@ def contains_form(translation: str, form: str) -> bool:
 
 def required_forms(memory: Memory, source: str) -> list[tuple[str, tuple[str, ...]]]:
     """(English, accepted Arabic forms) for what occurs in ``source``: each character
-    name/alias form found (its own Arabic form), and each glossary term found (its
+    name/alias found (its Arabic form, or that of another alias with the same
+    English), and each glossary term found (its
     Arabic form or any of its aliases, e.g. a broken plural). The first form is the
     approved one."""
     matches = find_matches(memory, [source])
-    pairs = [(en, (ar,)) for hit in matches.characters for en, ar in hit.forms]
+    pairs = []
+    for hit in matches.characters:
+        # forms sharing an English name/alias are alternatives (an old form kept
+        # when a learned suggestion updated the entry); the first one is approved
+        alternatives: dict[str, list[str]] = {}
+        for en, ar in hit.character.forms():
+            alternatives.setdefault(en.casefold(), []).append(ar)
+        seen = set()
+        for en, _ in hit.forms:
+            if en.casefold() not in seen:
+                seen.add(en.casefold())
+                pairs.append((en, tuple(dict.fromkeys(alternatives[en.casefold()]))))
     pairs += [(hit.term.term_en, hit.term.arabic_forms()) for hit in matches.terms]
     return pairs
 

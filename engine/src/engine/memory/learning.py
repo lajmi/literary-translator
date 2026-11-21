@@ -9,6 +9,10 @@ the approved text; from those pairs this module derives:
 - learned suggestions (``analyse``): word/phrase substitutions the user made in
   at least ``MIN_COUNT`` segments, proposed as a glossary term, a phrasebook
   entry or a style rule. They are never approved automatically.
+  A substitution inside an approved character/term form («الشرطي العجوز» →
+  «الشرطي الكهل») is proposed as an update of that entry instead (kind
+  ``update``): a new entry would be undone by the consistency check, which keeps
+  forcing the approved form. The old form can be kept as an accepted alternative.
 """
 
 from __future__ import annotations
@@ -23,11 +27,12 @@ from difflib import SequenceMatcher
 from typing import Any, Literal
 
 from engine.memory import store
+from engine.memory.matching import name_spans, term_spans
 
 MIN_COUNT = 3  # segments with the same substitution before it is suggested
 MAX_PHRASE_WORDS = 4  # longer rewrites are not systematic substitutions
-LearnedKind = Literal["glossary", "phrasebook", "style"]
-KINDS: tuple[str, ...] = ("glossary", "phrasebook", "style")
+LearnedKind = Literal["glossary", "phrasebook", "style", "update"]
+KINDS: tuple[str, ...] = ("glossary", "phrasebook", "style", "update")
 
 
 # --- edit pairs ------------------------------------------------------------------
@@ -402,6 +407,12 @@ class Learned:
     status: str
     created_at: str = ""
     updated_at: str = ""
+    # kind "update": the approved entry whose Arabic form the user keeps changing
+    target_kind: str | None = None  # "characters" | "glossary"
+    target_id: int | None = None
+    target_en: str | None = None  # the name, alias or term (English)
+    target_old: str | None = None  # its approved Arabic form
+    target_new: str | None = None  # that form with the substitution applied
 
 
 def _learned(row: sqlite3.Row) -> Learned:
@@ -424,15 +435,71 @@ def _surface(forms: Counter) -> str:
     return min(forms, key=lambda f: (len(f), -forms[f], f))
 
 
-def _classify(
-    machine: str, en: str | None, terms: Sequence[store.Term]
-) -> tuple[LearnedKind, str | None]:
-    """An approved term the user keeps replacing → glossary correction of that
-    term; a shared English word → glossary (capitalised) or phrasebook; otherwise
-    a style rule."""
+@dataclass(frozen=True)
+class _Target:
+    kind: str  # "characters" | "glossary"
+    id: int
+    en: str
+    old: str
+    new: str
+
+
+def _replace_in_form(form: str, key: str, machine: str, final: str) -> str | None:
+    """``form`` with the substitution applied, or None if the replaced words are
+    not in it. Words are compared without diacritics; the substitution may be the
+    written words («العجوز» → «الكهل») or their stems after shared clitics (the
+    normalised ``key``), in which case the form's own clitics are kept."""
+    form_words = form.split()
+    plain = [strip_diacritics(w) for w in form_words]
+    old_stems, new_stems = (part.split() for part in key.split("→", 1))
+    for old, new, stems in ((machine.split(), final.split(), False), (old_stems, new_stems, True)):
+        n = len(old)
+        for i in range(len(plain) - n + 1):
+            window = plain[i : i + n]
+            if not stems and window == old:
+                return " ".join([*form_words[:i], *new, *form_words[i + n :]])
+            if stems and window[1:] == old[1:]:
+                clitic = _CLITICS.match(window[0]).group(0)  # type: ignore[union-attr]
+                if window[0][len(clitic) :] == old[0]:
+                    head = clitic + new[0]
+                    return " ".join([*form_words[:i], head, *new[1:], *form_words[i + n :]])
+    return None
+
+
+def _found_in(sources: Sequence[str], spans) -> int:
+    return sum(bool(spans([s])) for s in sources)
+
+
+def _target(
+    key: str,
+    machine: str,
+    final: str,
+    sources: Sequence[str],
+    characters: Sequence[store.Character],
+    terms: Sequence[store.Term],
+) -> _Target | None:
+    """The approved character name/alias or term whose Arabic form contains the
+    replaced words, and whose English occurs in at least half of the edits'
+    sources (the longest such form wins: «الشرطي العجوز» over «العجوز»)."""
+    need = max(1, (len(sources) + 1) // 2)
+    found: list[_Target] = []
+    for c in characters:
+        for en, ar in c.forms():
+            new = _replace_in_form(ar, key, machine, final)
+            if new and new != ar and _found_in(sources, lambda t, en=en: name_spans(en, t)) >= need:
+                found.append(_Target("characters", c.id, en, ar, new))  # type: ignore[arg-type]
     for t in terms:
-        if machine in t.arabic_forms():
-            return "glossary", t.term_en
+        for ar in t.arabic_forms():
+            new = _replace_in_form(ar, key, machine, final)
+            spans = lambda x, t=t: term_spans(t.term_en, t.case_sensitive, x)  # noqa: E731
+            if new and new != ar and _found_in(sources, spans) >= need:
+                found.append(_Target("glossary", t.id, t.term_en, ar, new))  # type: ignore[arg-type]
+    return max(found, key=lambda f: len(f.old)) if found else None
+
+
+def _classify(en: str | None) -> tuple[LearnedKind, str | None]:
+    """A shared English word → glossary (capitalised) or phrasebook; otherwise a
+    style rule."""
     if en is None:
         return "style", None
     return ("glossary" if en[:1].isupper() else "phrasebook"), en
@@ -472,26 +539,50 @@ def analyse(conn: sqlite3.Connection, project_id: int, min_count: int = MIN_COUN
         else []
     )
     terms = store.list_entries(conn, "glossary", project_id, "approved")
+    characters = store.list_entries(conn, "characters", project_id, "approved")
     known = _known_pairs(conn, project_id)
     kept: list[str] = []
     with conn:
         for key, c in frequent.items():
             machine, final = _surface(c.machine), _surface(c.final)
-            en = english_counterpart(c.sources, corpus, len(final.split()))
-            kind, en = _classify(machine, en, terms)  # type: ignore[arg-type]
-            if en and (en.lower(), final) in known:
-                continue  # the approved memory already says so
+            target = _target(key, machine, final, c.sources, characters, terms)  # type: ignore[arg-type]
+            if target is not None:
+                kind, en = "update", target.en
+            else:
+                en = english_counterpart(c.sources, corpus, len(final.split()))
+                kind, en = _classify(en)
+                if en and (en.lower(), final) in known:
+                    continue  # the approved memory already says so
             kept.append(key)
             examples = json.dumps(c.segments)
+            t = target or _Target("", None, None, None, None)  # type: ignore[arg-type]
             conn.execute(
                 "INSERT INTO learned_suggestions "
-                "(project_id, key, kind, machine_ar, final_ar, en, count, examples) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                "(project_id, key, kind, machine_ar, final_ar, en, count, examples, "
+                "target_kind, target_id, target_en, target_old, target_new) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT (project_id, key) DO UPDATE SET kind = excluded.kind, "
                 "machine_ar = excluded.machine_ar, final_ar = excluded.final_ar, "
                 "en = excluded.en, count = excluded.count, examples = excluded.examples, "
+                "target_kind = excluded.target_kind, target_id = excluded.target_id, "
+                "target_en = excluded.target_en, target_old = excluded.target_old, "
+                "target_new = excluded.target_new, "
                 "updated_at = datetime('now') WHERE status = 'suggested'",
-                (project_id, key, kind, machine, final, en, len(c.segments), examples),
+                (
+                    project_id,
+                    key,
+                    kind,
+                    machine,
+                    final,
+                    en,
+                    len(c.segments),
+                    examples,
+                    t.kind or None,
+                    t.id,
+                    t.en,
+                    t.old,
+                    t.new,
+                ),
             )
         # pending suggestions that no longer qualify (edits changed, memory knows them)
         conn.execute(
@@ -550,6 +641,41 @@ def reject(conn: sqlite3.Connection, learned_id: int) -> Learned:
     return get_learned(conn, learned_id)  # type: ignore[return-value]
 
 
+def _update_entry(conn: sqlite3.Connection, item: Learned, ar: str, keep_old: bool) -> store.Entry:
+    """Give the target entry of an ``update`` suggestion its new Arabic form
+    ``ar``; with ``keep_old`` the old form stays accepted (glossary alias, or a
+    character alias with the same English, which the consistency check accepts
+    as an alternative)."""
+    old, kind = item.target_old, item.target_kind
+    entry = store.get(conn, kind, item.target_id) if kind and item.target_id else None  # type: ignore[arg-type]
+    if isinstance(entry, store.Term):
+        if entry.term_ar == old:
+            aliases = (*entry.aliases, old) if keep_old else entry.aliases
+            return store.update(conn, "glossary", entry.id, term_ar=ar, aliases=aliases)  # type: ignore[arg-type]
+        if old in entry.aliases:
+            aliases = [a for a in entry.aliases if keep_old or a != old]
+            return store.update(conn, "glossary", entry.id, aliases=(*aliases, ar))  # type: ignore[arg-type]
+    elif isinstance(entry, store.Character):
+        en = (item.target_en or "").casefold()
+        kept = (store.Alias(item.target_en, old),) if keep_old else ()  # type: ignore[arg-type]
+        if entry.name_en.casefold() == en and entry.name_ar == old:
+            return store.update(
+                conn,
+                "characters",
+                entry.id,
+                name_ar=ar,
+                aliases=(*entry.aliases, *kept),  # type: ignore[arg-type]
+            )
+        aliases = list(entry.aliases)
+        for i, a in enumerate(aliases):
+            if a.en.casefold() == en and a.ar == old:
+                aliases[i : i + 1] = [store.Alias(a.en, ar), *kept]
+                return store.update(conn, "characters", entry.id, aliases=tuple(aliases))  # type: ignore[arg-type]
+    raise store.InvalidEntryError(
+        f"the entry «{item.target_en}» no longer has the form «{old}»; analyse again"
+    )
+
+
 def approve(
     conn: sqlite3.Connection,
     learned_id: int,
@@ -558,16 +684,27 @@ def approve(
     en: str | None = None,
     ar: str | None = None,
     rule: str | None = None,
+    keep_old: bool = False,
 ) -> store.Entry:
     """Turn a learned suggestion into an approved memory entry of its project,
     optionally corrected (``kind``, English ``en``, Arabic ``ar``, style ``rule``).
-    A glossary term that already exists gets the new Arabic form."""
+    A glossary term that already exists gets the new Arabic form.
+
+    An ``update`` suggestion changes its target entry's form to ``ar`` (default:
+    the proposed full form), keeping the old form as an accepted alternative if
+    ``keep_old``. Choosing another kind creates a new entry instead."""
     item = get_learned(conn, learned_id)
     if item is None:
         raise KeyError(f"learned suggestion {learned_id} not found")
     kind = kind or item.kind
     if kind not in KINDS:
         raise store.InvalidEntryError(f"kind must be one of {KINDS}")
+    if kind == "update":
+        if item.kind != "update":
+            raise store.InvalidEntryError("this suggestion has no entry to update")
+        entry = _update_entry(conn, item, (ar or item.target_new or "").strip(), keep_old)
+        _set_status(conn, learned_id, "approved")
+        return entry
     en = (en if en is not None else item.en or "").strip()
     ar = (ar if ar is not None else item.final_ar).strip()
     note = f"learned from {item.count} edits (the model wrote «{item.machine_ar}»)"

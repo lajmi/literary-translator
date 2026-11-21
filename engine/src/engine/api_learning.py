@@ -5,7 +5,7 @@
     POST /projects/{pid}/embed                       embed approved segments now
     GET  /projects/{pid}/learned?status=             learned suggestions + examples
     POST /projects/{pid}/learned/analyse             recompute them now
-    POST /projects/{pid}/learned/{lid}/approve       {"kind"?, "en"?, "ar"?, "rule"?}
+    POST /projects/{pid}/learned/{lid}/approve       {"kind"?, "en"?, "ar"?, "rule"?, "keep_old"?}
     POST /projects/{pid}/learned/{lid}/reject
     GET  /segments/{id}/learned                      pending ones learned from this edit
 
@@ -54,10 +54,11 @@ def window(text: str, needle: str, width: int = WINDOW) -> str:
 
 
 class LearnedApproveIn(BaseModel):
-    kind: Literal["glossary", "phrasebook", "style"] | None = None
+    kind: Literal["glossary", "phrasebook", "style", "update"] | None = None
     en: str | None = None
     ar: str | None = None
     rule: str | None = None
+    keep_old: bool = False  # update: keep the old Arabic form as an accepted alternative
 
 
 def stats_json(stats: list[learning.ChapterStats]) -> dict:
@@ -197,7 +198,13 @@ def register_learning_routes(
                 raise HTTPException(409, f"learned suggestion {lid} is already {item.status}")
             try:
                 entry = learning.approve(
-                    conn, lid, kind=data.kind, en=data.en, ar=data.ar, rule=data.rule
+                    conn,
+                    lid,
+                    kind=data.kind,
+                    en=data.en,
+                    ar=data.ar,
+                    rule=data.rule,
+                    keep_old=data.keep_old,
                 )
             except store.InvalidEntryError as exc:
                 raise HTTPException(422, str(exc)) from exc

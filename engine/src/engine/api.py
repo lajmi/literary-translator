@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from engine import db, importing, ocr, pipeline
+from engine.api_export import register_export_routes
 from engine.api_learning import Learner, register_learning_routes
 from engine.api_memory import register_memory_routes
 from engine.api_segments import SegmentOut, images_dir, register_segment_routes, segment_out
@@ -352,4 +353,5 @@ def create_app(
     register_memory_routes(app, open_db, ollama, settings)
     register_segment_routes(app, open_db, ollama, settings, learner)
     register_learning_routes(app, open_db, settings, learner)
+    register_export_routes(app, open_db)
     return app

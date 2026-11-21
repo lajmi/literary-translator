@@ -17,6 +17,7 @@ from pathlib import Path
 
 from engine import cli_learning, compare, db, importing, ocr, pipeline
 from engine.api import purge_trash
+from engine.cli_export import add_export_parsers
 from engine.cli_learning import add_learning_parsers
 from engine.config import Settings, SettingsError, settings_path
 from engine.fileio import ImageError, UnsupportedFileError
@@ -356,9 +357,7 @@ def cmd_suggestions(args: argparse.Namespace, settings: Settings) -> int:
     for t in terms:
         print(f"g{t.id}\t{t.category}\t{t.term_en} → {t.term_ar}")
     for item in learned:
-        en = f"{item.en}: " if item.en else ""
-        print(f"l{item.id}\tlearned {item.kind}\t{en}«{item.machine_ar}» → «{item.final_ar}» "
-              f"(×{item.count})")  # fmt: skip
+        print(f"l{item.id}\tlearned {item.kind}\t{cli_learning.describe(item)}")
     print(
         "\nApprove: engine approve <id> [--ar ...] [--gender ...]   Reject: engine reject <id>",
         file=sys.stderr,
@@ -373,7 +372,9 @@ def _set_status(args: argparse.Namespace, settings: Settings, status: str) -> in
             return _die("--gender applies to characters only")
         with closing(db.connect(settings.resolved_db_path)) as conn:
             if status == "approved":
-                return cli_learning.approve_learned(conn, entry_id, args.ar)
+                return cli_learning.approve_learned(
+                    conn, entry_id, args.ar, keep_old=getattr(args, "keep_old", False)
+                )
             return cli_learning.reject_learned(conn, entry_id)
     changes: dict = {"status": status}
     if status == "approved":
@@ -931,6 +932,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("id", type=_parse_suggestion_id, help="e.g. c12, g7 or l3")
     p.add_argument("--ar", help="corrected Arabic form")
     p.add_argument("--gender", choices=("male", "female", "unknown"), help="characters only")
+    p.add_argument(
+        "--keep-old",
+        action="store_true",
+        help="learned update of an entry: keep the old Arabic form as an accepted alternative",
+    )
     p.set_defaults(func=cmd_approve)
 
     p = sub.add_parser("reject", help="reject a suggestion (it won't be suggested again)")
@@ -938,6 +944,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_reject)
 
     add_learning_parsers(sub)
+    add_export_parsers(sub)
 
     p = sub.add_parser(
         "compare",
