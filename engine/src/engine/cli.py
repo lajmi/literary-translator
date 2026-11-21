@@ -695,7 +695,7 @@ async def _compare(args: argparse.Namespace, settings: Settings) -> int:
             memory_note=memory_note,
             finals=finals,
             examples_note=(
-                f"{len(finder.index)} approved segments of other chapters indexed "
+                f"{len(finder.index)} approved segments indexed, this chapter's own hidden "
                 f"({settings.embed_model}), threshold {settings.example_threshold}"
                 + (f"; error: {finder.error}" if finder.error else "")
                 if True in modes
