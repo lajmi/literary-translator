@@ -54,13 +54,14 @@ def test_compare_writes_report_and_leaves_db_untouched(setup, tmp_path, capsys):
     report = out.read_text(encoding="utf-8")
     assert "\r\n" not in report
     assert "# Translation comparison: Chapter 1: Start" in report
-    assert "| A | `qwen3:8b` | 12 | 1 |" in report
-    assert "| B | `qwen3:8b` | 1 | 6 |" in report
-    assert "| D | `qwen3:4b` | 1 | 6 |" in report
+    # default: examples on, as `translate` (none indexed here); nothing approved to score
+    assert "| A | `qwen3:8b` | 12 | on (0 found) | — | 1 |" in report
+    assert "| B | `qwen3:8b` | 1 | on (0 found) | — | 6 |" in report
+    assert "| D | `qwen3:4b` | 1 | on (0 found) | — | 6 |" in report
     assert "### #0 · heading" in report
     assert "*Copied as-is (not sent to the model).*" in report
     assert '<p dir="rtl">AR(«Two,» he said.)</p>' in report  # quotes post-processed
-    assert report.count("**A** · `qwen3:8b` · batch 12") == 6
+    assert report.count("**A** · `qwen3:8b` · batch 12 · examples") == 6
     assert "Report written to" in capsys.readouterr().out
 
 

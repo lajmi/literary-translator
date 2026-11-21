@@ -17,6 +17,18 @@ def marked_reply(paras: list[str]) -> str:
     return "\n\n".join(f"[[{n}]]\nAR({p})" for n, p in enumerate(paras, start=1))
 
 
+EMBED_DIM = 32
+_WORD_RE = re.compile(r"[a-z]+")
+
+
+def fake_embedding(text: str) -> list[float]:
+    """Deterministic bag-of-words vector: texts sharing words are similar."""
+    vec = [0.0] * EMBED_DIM
+    for word in _WORD_RE.findall(text.lower()):
+        vec[sum(map(ord, word)) % EMBED_DIM] += 1.0
+    return vec
+
+
 class FakeOllama:
     """Scriptable stand-in for Ollama.
 
@@ -40,11 +52,17 @@ class FakeOllama:
         self.system_prompts: list[str] = []
         self.reminders: list[str] = []  # consistency-retry reminder per request ("" if none)
         self.user_messages: list[str] = []
+        self.embed_requests: list[dict] = []  # bodies of /api/embed requests
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         if request.url.path == "/api/tags":
             return httpx.Response(200, json={"models": [{"name": m} for m in self.models]})
         body = json.loads(request.content)
+        if request.url.path == "/api/embed":
+            self.embed_requests.append(body)
+            return httpx.Response(
+                200, json={"embeddings": [fake_embedding(t) for t in body["input"]]}
+            )
         user = body["messages"][-1]["content"]
         self.user_messages.append(user)
         user, _, reminder = user.partition("\n\nتنبيه مهم")
@@ -91,7 +109,10 @@ def fake_ollama(
 @pytest.fixture(autouse=True)
 def isolated_settings(tmp_path, monkeypatch):
     """Never read the developer's real settings file or LT_* environment."""
-    for var in ("LT_MODEL", "LT_OLLAMA_URL", "LT_NUM_CTX", "LT_DB_PATH"):
+    for var in (
+        "LT_MODEL", "LT_OLLAMA_URL", "LT_NUM_CTX", "LT_DB_PATH", "LT_VISION_MODEL",
+        "LT_CONTEXT_BUDGET", "LT_EMBED_MODEL", "LT_EXAMPLE_THRESHOLD",
+    ):  # fmt: skip
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("LT_SETTINGS", str(tmp_path / "no-settings.json"))
 

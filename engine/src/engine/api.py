@@ -17,11 +17,13 @@ from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from engine import db, importing, ocr, pipeline
+from engine.api_learning import Learner, register_learning_routes
 from engine.api_memory import register_memory_routes
 from engine.api_segments import SegmentOut, images_dir, register_segment_routes, segment_out
 from engine.config import Settings
 from engine.fileio import ImageError, UnsupportedFileError
 from engine.importing import ImportItem
+from engine.memory.examples import make_finder
 from engine.memory.postchapter import after_chapter
 from engine.translator.ollama_client import (
     ModelNotFoundError,
@@ -165,6 +167,8 @@ def create_app(
             "vision_model": settings.vision_model,
             "num_ctx": settings.num_ctx,
             "context_budget": settings.context_budget,
+            "embed_model": settings.embed_model,
+            "example_threshold": settings.example_threshold,
             "ollama_url": settings.ollama_url,
             "db_path": str(settings.resolved_db_path),
         }
@@ -310,12 +314,15 @@ def create_app(
         async def events() -> AsyncIterator[str]:
             with open_db() as conn:
                 try:
+                    chapter = db.get_chapter(conn, chapter_id)
+                    finder = make_finder(conn, settings, chapter.project_id, transport=transport)
                     async for ev in pipeline.translate_chapter(
                         conn,
                         client,
                         chapter_id,
                         retranslate=retranslate,
                         context_budget=settings.context_budget,
+                        finder=finder,
                     ):
                         yield json.dumps(ev.to_dict(), ensure_ascii=False) + "\n"
                     if extract or summarize:
@@ -341,6 +348,8 @@ def create_app(
 
         return StreamingResponse(events(), media_type="application/x-ndjson")
 
+    learner = Learner(open_db, settings, transport)
     register_memory_routes(app, open_db, ollama, settings)
-    register_segment_routes(app, open_db, ollama, settings)
+    register_segment_routes(app, open_db, ollama, settings, learner)
+    register_learning_routes(app, open_db, settings, learner)
     return app

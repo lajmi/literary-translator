@@ -18,18 +18,23 @@ approved Arabic form of each name/term found in its source; if any is missing,
 that segment is retried once with an explicit reminder. The version missing
 fewer forms is kept (the original on a tie) and what is still missing is
 reported as the segment's glossary warnings.
+
+Examples (when an ``examples`` source is given): each request also gets up to
+three approved translations of similar paragraphs (see ``memory.examples``),
+inside the same token budget.
 """
 
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
 from engine import db
 from engine.memory.consistency import missing_forms, reminder
 from engine.memory.context import DEFAULT_BUDGET, Memory, build_context, load_memory
+from engine.memory.examples import Example, ExampleFinder
 from engine.memory.gender import gender_issues
 from engine.memory.gender import reminder as gender_reminder
 from engine.translator.ollama_client import (
@@ -147,6 +152,19 @@ class Surroundings:
 
 
 SurroundingsFor = Callable[[Sequence[Segment]], Surroundings]
+# approved translations of paragraphs similar to a batch's (memory.examples)
+ExamplesFor = Callable[[Sequence[Segment]], Awaitable[Sequence[Example]]]
+
+
+def chapter_examples(finder: ExampleFinder, ids: dict[int, int]) -> ExamplesFor:
+    """Examples for batches of a stored chapter; ``ids`` maps position → segment
+    id, so a segment is never its own example."""
+
+    async def find(group: Sequence[Segment]) -> Sequence[Example]:
+        own = [ids[s.index] for s in group if s.index in ids]
+        return await finder([s.text for s in group], own)
+
+    return find
 
 
 def db_surroundings(conn: sqlite3.Connection, chapter_id: int) -> SurroundingsFor:
@@ -184,9 +202,11 @@ async def translate_segments(
     batch_size: int = DEFAULT_MAX_PARAGRAPHS,
     surroundings: SurroundingsFor | None = None,
     contiguous: bool = False,
+    examples: ExamplesFor | None = None,
 ) -> AsyncIterator[Progress]:
     """Translate ``segments`` (no DB access of its own). ``batch_size`` caps paragraphs
-    per request; ``surroundings`` gives each request its neighbouring paragraphs."""
+    per request; ``surroundings`` gives each request its neighbouring paragraphs and
+    ``examples`` approved translations of similar paragraphs (with ``memory`` only)."""
     total = len(segments)
     done = failed = flagged = retries = gender_flagged = gender_detected = 0
     all_tokens = all_ns = all_requests = 0
@@ -199,19 +219,22 @@ async def translate_segments(
             "gender_detected": gender_detected, "retries": retries,
         }  # fmt: skip
 
-    def messages(group: list[Segment], extra: str = "") -> list[dict[str, str]]:
+    async def messages(group: list[Segment], extra: str = "") -> list[dict[str, str]]:
         paragraphs = [s.text for s in group]
         near = surroundings(group) if surroundings else Surroundings()
         # names in the neighbours (e.g. who "he" is) also select memory entries
         seen = paragraphs + [t for t in (near.before_source, near.after_source) if t]
-        context = build_context(memory, seen, context_budget).text if memory else ""
+        context = ""
+        if memory:
+            found = await examples(group) if examples else ()
+            context = build_context(memory, seen, context_budget, found).text
         around = format_surroundings(near.before_source, near.before_translation, near.after_source)
         return build_messages(paragraphs, context, extra, around)
 
     async def translate_one(seg: Segment, extra: str = "") -> AsyncIterator[Progress | str]:
         """Single-paragraph request: yields token events, then the clean text."""
         reply = ""
-        async for item in _stream(client, messages([seg], extra)):
+        async for item in _stream(client, await messages([seg], extra)):
             if isinstance(item, str):
                 yield Progress("token", **counts(), text=item)
             else:
@@ -277,7 +300,7 @@ async def translate_segments(
         results = []
         texts: list[str] | None = None
         try:
-            async for item in _stream(client, messages(group)):
+            async for item in _stream(client, await messages(group)):
                 if isinstance(item, str):
                     yield Progress("token", **counts(), text=item)
                 else:
@@ -347,10 +370,12 @@ async def translate_chapter(
     context_budget: int = DEFAULT_BUDGET,
     token_budget: int = DEFAULT_TOKEN_BUDGET,
     batch_size: int = DEFAULT_MAX_PARAGRAPHS,
+    finder: ExampleFinder | None = None,
 ) -> AsyncIterator[Progress]:
     """Translate a stored chapter's pending and failed segments (all of them if
     ``retranslate``), saving each one as soon as it is ready. Uses the project's
-    approved memory and the previous chapter's summary unless ``use_memory`` is off."""
+    approved memory and the previous chapter's summary unless ``use_memory`` is off,
+    and examples from ``finder`` (approved translations of similar paragraphs)."""
     chapter = db.get_chapter(conn, chapter_id)
     if chapter is None:
         raise KeyError(f"chapter {chapter_id} not found")
@@ -370,6 +395,7 @@ async def translate_chapter(
         batch_size=batch_size,
         surroundings=db_surroundings(conn, chapter_id),
         contiguous=True,
+        examples=chapter_examples(finder, ids) if finder else None,
     ):
         if ev.event == "segment":
             db.save_machine_text(

@@ -221,7 +221,7 @@ def test_compare_uses_memory_and_reports_warnings(chapter, tmp_path, monkeypatch
     assert cli.main(["--db", dbp, "compare", str(chapter_id), "--out", str(out)]) == 0
     report = out.read_text(encoding="utf-8")
     assert "- Novel memory: 1 characters, 1 terms" in report
-    assert "| A | `gemma3:12b` | 12 | 3 | 0 | 0 | 1 | 0 | 0 | 2 |" in report
+    assert "| A | `gemma3:12b` | 12 | on (0 found) | — | 3 | 0 | 0 | 1 | 0 | 0 | 2 |" in report
     assert "⚠ missing: Nightmare Spell" in report
     assert [tuple(r) for r in conn.execute("SELECT * FROM segments")] == [tuple(r) for r in before]
 

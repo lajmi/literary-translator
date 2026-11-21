@@ -10,8 +10,9 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Iterable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
@@ -241,6 +242,42 @@ MIGRATIONS: list[str] = [
     CREATE TRIGGER segments_touch_chapter_update AFTER UPDATE ON segments
     BEGIN UPDATE chapters SET updated_at = datetime('now') WHERE id = NEW.chapter_id; END;
     """,
+    # 8 — learning from edits (Phase 5): embeddings of approved sources for example
+    # retrieval, and substitutions learned from the user's edits (suggestions).
+    """
+    CREATE TABLE segment_embeddings (
+        segment_id  INTEGER PRIMARY KEY REFERENCES segments(id) ON DELETE CASCADE,
+        model       TEXT NOT NULL,
+        dim         INTEGER NOT NULL,
+        vector      BLOB NOT NULL,      -- float32 little-endian, L2-normalised
+        text_hash   TEXT NOT NULL,      -- sha1 of the embedded source text
+        created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE learned_suggestions (
+        id          INTEGER PRIMARY KEY,
+        project_id  INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        key         TEXT NOT NULL,      -- normalised "machine→final"
+        kind        TEXT NOT NULL,      -- glossary | phrasebook | style
+        machine_ar  TEXT NOT NULL,      -- what the model wrote
+        final_ar    TEXT NOT NULL,      -- what the user wrote instead
+        en          TEXT,               -- English word/phrase common to the sources
+        count       INTEGER NOT NULL,   -- segments with this substitution
+        examples    TEXT NOT NULL DEFAULT '[]',  -- JSON list of segment ids
+        status      TEXT NOT NULL DEFAULT 'suggested',
+        created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at  TEXT NOT NULL DEFAULT (datetime('now')),
+        UNIQUE (project_id, key)
+    );
+    CREATE TRIGGER learned_valid_insert BEFORE INSERT ON learned_suggestions
+    WHEN NEW.kind NOT IN ('glossary', 'phrasebook', 'style')
+      OR NEW.status NOT IN ('approved', 'suggested', 'rejected')
+    BEGIN SELECT RAISE(ABORT, 'invalid learned suggestion kind or status'); END;
+    CREATE TRIGGER learned_valid_update BEFORE UPDATE ON learned_suggestions
+    WHEN NEW.kind NOT IN ('glossary', 'phrasebook', 'style')
+      OR NEW.status NOT IN ('approved', 'suggested', 'rejected')
+    BEGIN SELECT RAISE(ABORT, 'invalid learned suggestion kind or status'); END;
+    """,
 ]
 
 
@@ -297,7 +334,7 @@ def connect(path: Path | str) -> sqlite3.Connection:
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
-    migrate(conn)
+    migrate(conn, backup_of=None if path == ":memory:" else Path(path))
     return conn
 
 
@@ -305,8 +342,18 @@ def schema_version(conn: sqlite3.Connection) -> int:
     return conn.execute("PRAGMA user_version").fetchone()[0]
 
 
-def migrate(conn: sqlite3.Connection) -> None:
+def backup(conn: sqlite3.Connection, dest: Path) -> Path:
+    """Consistent copy of the open database (SQLite online backup)."""
+    with closing(sqlite3.connect(dest)) as target:
+        conn.backup(target)
+    return dest
+
+
+def migrate(conn: sqlite3.Connection, backup_of: Path | None = None) -> None:
     """Apply pending migrations, each in its own transaction.
+
+    With ``backup_of`` (the database file), an existing database is first copied
+    to ``<name>.bak-v<old version>-<timestamp>`` next to it.
 
     Foreign keys are switched off meanwhile (the SQLite-recommended way to
     rebuild a table): otherwise dropping a table would cascade-delete rows that
@@ -315,6 +362,9 @@ def migrate(conn: sqlite3.Connection) -> None:
     current = schema_version(conn)
     if current >= len(MIGRATIONS):
         return
+    if backup_of is not None and current > 0:
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        backup(conn, backup_of.with_name(f"{backup_of.name}.bak-v{current}-{stamp}"))
     conn.execute("PRAGMA foreign_keys = OFF")
     try:
         for version, sql in enumerate(MIGRATIONS[current:], start=current + 1):

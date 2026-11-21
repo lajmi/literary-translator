@@ -15,12 +15,14 @@ from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
-from engine import compare, db, importing, ocr, pipeline
+from engine import cli_learning, compare, db, importing, ocr, pipeline
 from engine.api import purge_trash
+from engine.cli_learning import add_learning_parsers
 from engine.config import Settings, SettingsError, settings_path
 from engine.fileio import ImageError, UnsupportedFileError
-from engine.memory import csvio, extract, store
+from engine.memory import csvio, extract, learning, store
 from engine.memory.context import build_context, load_memory
+from engine.memory.examples import make_finder
 from engine.memory.postchapter import after_chapter
 from engine.memory.summary import SummaryError, summarize_chapter
 from engine.translator.ollama_client import OllamaClient, OllamaError
@@ -180,8 +182,10 @@ async def _translate(args: argparse.Namespace, settings: Settings) -> int:
     await client.check()
     started = time.perf_counter()
     with closing(db.connect(settings.resolved_db_path)) as conn:
-        if db.get_chapter(conn, args.chapter_id) is None:
+        chapter = db.get_chapter(conn, args.chapter_id)
+        if chapter is None:
             return _die(f"chapter {args.chapter_id} not found")
+        finder = None if args.no_examples else make_finder(conn, settings, chapter.project_id)
         async for ev in pipeline.translate_chapter(
             conn,
             client,
@@ -190,6 +194,7 @@ async def _translate(args: argparse.Namespace, settings: Settings) -> int:
             batch_size=args.batch_size,
             use_memory=not args.no_memory,
             context_budget=settings.context_budget,
+            finder=finder,
         ):
             if ev.event == "start":
                 print(
@@ -197,6 +202,12 @@ async def _translate(args: argparse.Namespace, settings: Settings) -> int:
                     f"(num_ctx {settings.num_ctx})...",
                     file=sys.stderr,
                 )
+                if finder is not None:
+                    print(
+                        f"Examples: {len(finder.index)} approved segments indexed "
+                        f"({settings.embed_model}, threshold {settings.example_threshold})",
+                        file=sys.stderr,
+                    )
                 if ev.total == 0:
                     print("Nothing to do (use --retranslate to redo).", file=sys.stderr)
             elif ev.event == "token" and not args.quiet:
@@ -227,6 +238,8 @@ async def _translate(args: argparse.Namespace, settings: Settings) -> int:
                     f"{ev.seconds:.1f}s ({ev.tokens_per_second:.1f} tok/s); wall time {wall:.1f}s",
                     file=sys.stderr,
                 )
+                if finder is not None and finder.error:
+                    print(f"Examples were switched off: {finder.error}", file=sys.stderr)
                 if ev.failed:
                     print(
                         "Some segments failed; run `translate` again to retry them.",
@@ -318,10 +331,13 @@ def cmd_extract(args: argparse.Namespace, settings: Settings) -> int:
 
 
 def _parse_suggestion_id(value: str) -> tuple[str, int]:
-    m = re.fullmatch(r"([cg])(\d+)", value.strip().lower())
+    m = re.fullmatch(r"([cgl])(\d+)", value.strip().lower())
     if not m:
-        raise argparse.ArgumentTypeError("expected an id like c12 (character) or g7 (glossary)")
-    return ("characters" if m.group(1) == "c" else "glossary"), int(m.group(2))
+        raise argparse.ArgumentTypeError(
+            "expected an id like c12 (character), g7 (glossary) or l3 (learned from edits)"
+        )
+    kind = {"c": "characters", "g": "glossary", "l": "learned"}[m.group(1)]
+    return kind, int(m.group(2))
 
 
 def cmd_suggestions(args: argparse.Namespace, settings: Settings) -> int:
@@ -330,7 +346,8 @@ def cmd_suggestions(args: argparse.Namespace, settings: Settings) -> int:
             return _die(f"project {args.project_id} not found")
         chars = store.list_entries(conn, "characters", args.project_id, "suggested")
         terms = store.list_entries(conn, "glossary", args.project_id, "suggested")
-    if not chars and not terms:
+        learned = learning.list_learned(conn, args.project_id, "suggested")
+    if not chars and not terms and not learned:
         print("No pending suggestions.")
         return 0
     for c in chars:
@@ -338,6 +355,10 @@ def cmd_suggestions(args: argparse.Namespace, settings: Settings) -> int:
         print(f"c{c.id}\tcharacter\t{c.name_en} → {c.name_ar}\t({c.gender} / {gender})")
     for t in terms:
         print(f"g{t.id}\t{t.category}\t{t.term_en} → {t.term_ar}")
+    for item in learned:
+        en = f"{item.en}: " if item.en else ""
+        print(f"l{item.id}\tlearned {item.kind}\t{en}«{item.machine_ar}» → «{item.final_ar}» "
+              f"(×{item.count})")  # fmt: skip
     print(
         "\nApprove: engine approve <id> [--ar ...] [--gender ...]   Reject: engine reject <id>",
         file=sys.stderr,
@@ -347,6 +368,13 @@ def cmd_suggestions(args: argparse.Namespace, settings: Settings) -> int:
 
 def _set_status(args: argparse.Namespace, settings: Settings, status: str) -> int:
     kind, entry_id = args.id
+    if kind == "learned":
+        if getattr(args, "gender", None):
+            return _die("--gender applies to characters only")
+        with closing(db.connect(settings.resolved_db_path)) as conn:
+            if status == "approved":
+                return cli_learning.approve_learned(conn, entry_id, args.ar)
+            return cli_learning.reject_learned(conn, entry_id)
     changes: dict = {"status": status}
     if status == "approved":
         if args.ar:
@@ -603,11 +631,19 @@ async def _compare(args: argparse.Namespace, settings: Settings) -> int:
         if not args.no_memory:
             prev = db.previous_chapter(conn, ch.id)
             memory = load_memory(conn, ch.project_id, prev.id if prev else None)
+        modes = [m for m, on in ((False, args.without_examples), (True, args.with_examples)) if on]
+        modes = modes or [memory is not None]  # default: as `translate` would run
+        if True in modes and memory is None:
+            return _die("--with-examples needs the novel memory (drop --no-memory)")
+        # the chapter's own approved segments must not be its examples
+        finder = make_finder(conn, settings, ch.project_id, exclude_chapters=[ch.id])
     if args.limit:
         rows = rows[: args.limit]
     if not rows:
         return _die("no segments in the selected range")
     segments = [Segment(r.position, r.source_text, r.kind) for r in rows]  # type: ignore[arg-type]
+    finals = {r.position: r.final_text or r.machine_text for r in rows if r.status == "approved"}
+    finals = {p: t for p, t in finals.items() if t}
     models = args.models or [settings.model]
 
     def client_for(model: str) -> OllamaClient:
@@ -636,6 +672,8 @@ async def _compare(args: argparse.Namespace, settings: Settings) -> int:
         on_event,
         memory=memory,
         context_budget=settings.context_budget,
+        examples_modes=modes,
+        finder=finder,
     )
     memory_note = (
         f"{len(memory.characters)} characters, {len(memory.terms)} terms, "
@@ -655,14 +693,26 @@ async def _compare(args: argparse.Namespace, settings: Settings) -> int:
             num_ctx=sample.num_ctx,
             temperature=sample.temperature,
             memory_note=memory_note,
+            finals=finals,
+            examples_note=(
+                f"{len(finder.index)} approved segments of other chapters indexed "
+                f"({settings.embed_model}), threshold {settings.example_threshold}"
+                + (f"; error: {finder.error}" if finder.error else "")
+                if True in modes
+                else ""
+            ),
         )
     )
     out = Path(args.out or f"compare-ch{ch.id}-{datetime.now():%Y%m%d-%H%M%S}.md")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(report, encoding="utf-8", newline="\n")
     for r in runs:
+        rate = r.edit_rate(finals)
         print(
-            f"{r.label}: {r.model} batch {r.batch_size}: {r.requests} requests, "
+            f"{r.label}: {r.model} batch {r.batch_size}"
+            f"{' with examples' if r.examples else ''}: "
+            + (f"edit rate vs approved {rate:.1%}, " if rate is not None else "")
+            + f"{r.requests} requests, "
             f"{r.fallback_batches} fallbacks, {len(r.errors)} failed, "
             f"{r.tokens_per_second:.1f} tok/s, wall {r.wall_seconds:.1f}s",
             file=sys.stderr,
@@ -710,12 +760,17 @@ def cmd_context(args: argparse.Namespace, settings: Settings) -> int:
         rows = db.list_segments(conn, ch.id)
         prev = db.previous_chapter(conn, ch.id)
         memory = load_memory(conn, ch.project_id, prev.id if prev else None)
+        finder = make_finder(conn, settings, ch.project_id)
     segments = [Segment(r.position, r.source_text, r.kind) for r in rows]  # type: ignore[arg-type]
     batches = pipeline.plan_batches(segments, batch_size=args.batch_size)
     if not 1 <= args.batch <= len(batches):
         return _die(f"batch must be between 1 and {len(batches)}")
     batch = batches[args.batch - 1]
-    block = build_context(memory, [s.text for s in batch], settings.context_budget)
+    ids = {r.position: r.id for r in rows}
+    examples = asyncio.run(pipeline.chapter_examples(finder, ids)(batch))
+    if finder.error:
+        print(f"(examples unavailable: {finder.error})", file=sys.stderr)
+    block = build_context(memory, [s.text for s in batch], settings.context_budget, examples)
     print(
         f"Chapter {ch.id}, batch {args.batch}/{len(batches)}: segments "
         f"#{batch[0].index}-#{batch[-1].index}; ~{block.tokens} tokens "
@@ -766,6 +821,9 @@ def cmd_settings(args: argparse.Namespace, settings: Settings) -> int:
     print(f"model        = {settings.model}")
     print(f"vision_model = {settings.vision_model}")
     print(f"num_ctx      = {settings.num_ctx}")
+    print(f"context_budget = {settings.context_budget}")
+    print(f"embed_model  = {settings.embed_model}")
+    print(f"example_threshold = {settings.example_threshold}")
     print(f"ollama_url   = {settings.ollama_url}")
     print(f"db_path      = {settings.resolved_db_path}")
     return 0
@@ -846,6 +904,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-memory", action="store_true", help="don't inject novel memory")
     p.add_argument("--context-budget", type=_positive_int, help="memory token budget (default 800)")
     p.add_argument(
+        "--no-examples", action="store_true", help="don't inject approved translations as examples"
+    )
+    p.add_argument(
         "--no-extract", action="store_true", help="don't suggest new names/terms afterwards"
     )
     p.add_argument(
@@ -867,14 +928,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_suggestions)
 
     p = sub.add_parser("approve", help="approve a suggestion (optionally correcting it)")
-    p.add_argument("id", type=_parse_suggestion_id, help="e.g. c12 or g7")
+    p.add_argument("id", type=_parse_suggestion_id, help="e.g. c12, g7 or l3")
     p.add_argument("--ar", help="corrected Arabic form")
     p.add_argument("--gender", choices=("male", "female", "unknown"), help="characters only")
     p.set_defaults(func=cmd_approve)
 
     p = sub.add_parser("reject", help="reject a suggestion (it won't be suggested again)")
-    p.add_argument("id", type=_parse_suggestion_id, help="e.g. c12 or g7")
+    p.add_argument("id", type=_parse_suggestion_id, help="e.g. c12, g7 or l3")
     p.set_defaults(func=cmd_reject)
+
+    add_learning_parsers(sub)
 
     p = sub.add_parser(
         "compare",
@@ -903,6 +966,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--no-memory", action="store_true", help="don't inject novel memory")
     p.add_argument("--context-budget", type=_positive_int, help="memory token budget (default 800)")
+    p.add_argument(
+        "--with-examples",
+        action="store_true",
+        help="run with examples from other chapters (both flags: one run of each)",
+    )
+    p.add_argument("--without-examples", action="store_true", help="run without examples")
     p.set_defaults(func=cmd_compare)
 
     p = sub.add_parser("context", help="print the novel memory injected for one batch (debug)")

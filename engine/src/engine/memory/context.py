@@ -5,9 +5,10 @@ is pure: ``find_matches`` finds which entries occur in a batch's source text and
 ``build_context`` renders them under a hard token budget.
 
 Budget trimming order when the block is too long: the previous-chapter summary,
-then phrasebook hits (least frequent first), then glossary terms (least frequent
-first). Characters and style rules are never dropped; if they alone exceed the
-budget the block is returned anyway with ``over_budget=True``.
+then examples of approved translations (least similar first), then phrasebook
+hits (least frequent first), then glossary terms (least frequent first).
+Characters and style rules are never dropped; if they alone exceed the budget
+the block is returned anyway with ``over_budget=True``.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from dataclasses import dataclass, field
 
 from engine import db
 from engine.memory import store
+from engine.memory.examples import Example
 from engine.memory.matching import count_phrase, drop_nested, name_spans, term_spans
 from engine.memory.store import Character, Phrase, Term
 
@@ -89,6 +91,7 @@ class ContextBlock:
     matches: Matches
     dropped: tuple[str, ...] = field(default_factory=tuple)  # e.g. "summary", "term:Aspect"
     over_budget: bool = False
+    examples: tuple[Example, ...] = ()  # examples kept in the block
 
 
 def load_memory(
@@ -182,7 +185,16 @@ def _character_line(hit: CharacterHit) -> str:
     return line
 
 
-def render(matches: Matches, style_rules: Sequence[str], summary: str) -> str:
+def _example_lines(examples: Sequence[Example]) -> str:
+    def flat(text: str) -> str:
+        return " ".join(text.split())
+
+    return "\n".join(f"- {flat(e.source)}\n  ← {flat(e.target)}" for e in examples)
+
+
+def render(
+    matches: Matches, style_rules: Sequence[str], summary: str, examples: Sequence[Example] = ()
+) -> str:
     """The Arabic block for the system prompt (empty string if nothing to say)."""
     sections = []
     if matches.characters:
@@ -201,6 +213,11 @@ def render(matches: Matches, style_rules: Sequence[str], summary: str) -> str:
         )
     if style_rules:
         sections.append("قواعد الأسلوب:\n" + "\n".join(f"- {r}" for r in style_rules))
+    if examples:
+        sections.append(
+            "أمثلة من ترجمات اعتمدها المترجم لفقرات مشابهة (اقتدِ بأسلوبها ومفرداتها، "
+            "ولا تترجمها):\n" + _example_lines(examples)
+        )
     if summary:
         sections.append(f"ملخّص الفصل السابق (للسياق فقط، لا تترجمه):\n{summary}")
     if not sections:
@@ -209,18 +226,26 @@ def render(matches: Matches, style_rules: Sequence[str], summary: str) -> str:
 
 
 def build_context(
-    memory: Memory, texts: Sequence[str], budget: int = DEFAULT_BUDGET
+    memory: Memory,
+    texts: Sequence[str],
+    budget: int = DEFAULT_BUDGET,
+    examples: Sequence[Example] = (),
 ) -> ContextBlock:
-    """Render the memory relevant to ``texts`` within ``budget`` tokens."""
+    """Render the memory relevant to ``texts`` within ``budget`` tokens, with
+    ``examples`` (approved translations of similar paragraphs, most similar first)."""
     matches = find_matches(memory, texts)
     summary = memory.previous_summary
     terms = list(matches.terms)
     phrases = list(matches.phrases)
+    kept = list(examples)
     dropped: list[str] = []
 
     def current() -> str:
         return render(
-            Matches(matches.characters, tuple(terms), tuple(phrases)), memory.style_rules, summary
+            Matches(matches.characters, tuple(terms), tuple(phrases)),
+            memory.style_rules,
+            summary,
+            kept,
         )
 
     text = current()
@@ -228,6 +253,8 @@ def build_context(
         if summary:
             summary = ""
             dropped.append("summary")
+        elif kept:
+            dropped.append(f"example:{kept.pop().segment_id}")  # least similar last
         elif phrases:
             dropped.append(f"phrase:{phrases.pop().phrase.phrase_en}")  # least frequent last
         elif terms:
@@ -237,5 +264,10 @@ def build_context(
         text = current()
     final = Matches(matches.characters, tuple(terms), tuple(phrases))
     return ContextBlock(
-        text, estimate_tokens(text), final, tuple(dropped), estimate_tokens(text) > budget
+        text,
+        estimate_tokens(text),
+        final,
+        tuple(dropped),
+        estimate_tokens(text) > budget,
+        tuple(kept),
     )

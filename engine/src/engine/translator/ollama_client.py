@@ -172,6 +172,29 @@ class OllamaClient:
             # e.g. read timeout or dropped stream mid-generation: a per-request failure.
             raise OllamaError(f"Ollama request failed: {exc!r}") from exc
 
+    async def embed(self, texts: list[str], *, cpu: bool = True) -> list[list[float]]:
+        """Embedding vectors for ``texts`` (POST /api/embed), in order. With ``cpu``
+        the model runs without the GPU (``num_gpu`` 0) so it never evicts the
+        translation model from VRAM."""
+        payload: dict[str, Any] = {"model": self.model, "input": texts, "truncate": True}
+        if cpu:
+            payload["options"] = {"num_gpu": 0}
+        try:
+            async with self._client() as client:
+                resp = await client.post("/api/embed", json=payload)
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            raise self._not_running(exc) from exc
+        except httpx.TransportError as exc:
+            raise OllamaError(f"Ollama request failed: {exc!r}") from exc
+        if resp.status_code == 404:
+            raise self._model_missing()
+        if resp.status_code >= 400:
+            raise OllamaError(f"Ollama returned HTTP {resp.status_code}: {resp.text}")
+        vectors = resp.json().get("embeddings", [])
+        if len(vectors) != len(texts):
+            raise OllamaError(f"expected {len(texts)} embeddings, got {len(vectors)}")
+        return vectors
+
     async def chat(
         self,
         messages: list[Message],

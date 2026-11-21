@@ -17,6 +17,8 @@ Keys / environment variables:
     num_ctx       LT_NUM_CTX       context window in tokens (default 8192)
     db_path       LT_DB_PATH       SQLite file (default <user data dir>/library.db)
     context_budget LT_CONTEXT_BUDGET max tokens of novel memory per request (default 800)
+    embed_model   LT_EMBED_MODEL   embedding model for examples, run on the CPU (default bge-m3)
+    example_threshold LT_EXAMPLE_THRESHOLD  min. cosine similarity of an example (default 0.75)
 """
 
 from __future__ import annotations
@@ -35,6 +37,8 @@ DEFAULT_MODEL = "gemma3:12b"
 DEFAULT_VISION_MODEL = "gemma3:12b"
 DEFAULT_NUM_CTX = 8192
 DEFAULT_CONTEXT_BUDGET = 800
+DEFAULT_EMBED_MODEL = "bge-m3"
+DEFAULT_EXAMPLE_THRESHOLD = 0.75
 
 _FILE_KEYS: dict[str, type] = {
     "model": str,
@@ -43,6 +47,8 @@ _FILE_KEYS: dict[str, type] = {
     "num_ctx": int,
     "db_path": str,
     "context_budget": int,
+    "embed_model": str,
+    "example_threshold": float,
 }
 _ENV_KEYS = {
     "model": "LT_MODEL",
@@ -51,6 +57,8 @@ _ENV_KEYS = {
     "num_ctx": "LT_NUM_CTX",
     "db_path": "LT_DB_PATH",
     "context_budget": "LT_CONTEXT_BUDGET",
+    "embed_model": "LT_EMBED_MODEL",
+    "example_threshold": "LT_EXAMPLE_THRESHOLD",
 }
 
 
@@ -86,6 +94,8 @@ def _read_file(path: Path) -> dict[str, Any]:
         )
     for key, value in data.items():
         expected = _FILE_KEYS[key]
+        if expected is float and isinstance(value, int):
+            value = float(value)
         if not isinstance(value, expected) or isinstance(value, bool):
             raise SettingsError(f"{path}: {key!r} must be a {expected.__name__}")
     return data
@@ -105,6 +115,8 @@ class Settings:
     num_ctx: int = DEFAULT_NUM_CTX
     db_path: Path | None = None
     context_budget: int = DEFAULT_CONTEXT_BUDGET
+    embed_model: str = DEFAULT_EMBED_MODEL
+    example_threshold: float = DEFAULT_EXAMPLE_THRESHOLD
 
     @property
     def resolved_db_path(self) -> Path:
@@ -138,6 +150,18 @@ class Settings:
                     f"context_budget must be an integer: {values['context_budget']!r}"
                 ) from exc
             settings = replace(settings, context_budget=_positive("context_budget", budget))
+        if "embed_model" in values:
+            settings = replace(settings, embed_model=str(values["embed_model"]))
+        if "example_threshold" in values:
+            try:
+                threshold = float(values["example_threshold"])
+            except ValueError as exc:
+                raise SettingsError(
+                    f"example_threshold must be a number: {values['example_threshold']!r}"
+                ) from exc
+            if not 0.0 <= threshold <= 1.0:
+                raise SettingsError(f"example_threshold must be between 0 and 1, got {threshold}")
+            settings = replace(settings, example_threshold=threshold)
         if "db_path" in values:
             settings = replace(settings, db_path=Path(values["db_path"]))
         return settings

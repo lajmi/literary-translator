@@ -28,15 +28,17 @@ from contextlib import AbstractContextManager
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException, Response
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from engine import db, pipeline
+from engine.api_learning import Learner, run_soon
 from engine.config import Settings
 from engine.importing import images_dir
 from engine.memory import store
 from engine.memory.context import find_matches, load_memory
+from engine.memory.examples import make_finder
 from engine.memory.matching import count_name, count_term
 from engine.translator.ollama_client import OllamaClient, OllamaError
 from engine.translator.segmenter import Segment
@@ -96,6 +98,7 @@ def register_segment_routes(
     open_db: Callable[[], AbstractContextManager],
     ollama: Callable[[], OllamaClient],
     settings: Settings,
+    learner: Learner,
 ) -> None:
     def segment_or_404(conn, segment_id: int) -> db.Segment:
         seg = db.get_segment(conn, segment_id)
@@ -168,8 +171,11 @@ def register_segment_routes(
         }
 
     @app.patch("/segments/{segment_id}")
-    def patch_segment(segment_id: int, data: SegmentPatch) -> SegmentOut:
-        """Edit the text (status becomes "edited" unless given) and/or the status."""
+    def patch_segment(
+        segment_id: int, data: SegmentPatch, background: BackgroundTasks
+    ) -> SegmentOut:
+        """Edit the text (status becomes "edited" unless given) and/or the status.
+        Approving starts the learning upkeep (embedding, learned suggestions)."""
         if data.final_text is None and data.status is None:
             raise HTTPException(422, "give final_text and/or status")
         with open_db() as conn:
@@ -178,7 +184,12 @@ def register_segment_routes(
                 db.save_final_text(conn, segment_id, data.final_text, data.status or "edited")
             else:
                 db.set_status(conn, segment_id, data.status)  # type: ignore[arg-type]
-            return segment_out(segment_or_404(conn, segment_id))
+            seg = segment_or_404(conn, segment_id)
+            if seg.status == "approved":
+                chapter = db.get_chapter(conn, seg.chapter_id)
+                if chapter is not None:
+                    background.add_task(run_soon, learner, chapter.project_id)
+            return segment_out(seg)
 
     @app.post("/segments/{segment_id}/translate")
     async def retranslate_segment(segment_id: int) -> SegmentOut:
@@ -190,6 +201,7 @@ def register_segment_routes(
             chapter = db.get_chapter(conn, seg.chapter_id)
             prev = db.previous_chapter(conn, seg.chapter_id)
             memory = load_memory(conn, chapter.project_id, prev.id if prev else None)
+            finder = make_finder(conn, settings, chapter.project_id, transport=learner.transport)
             try:
                 await client.check()
                 events = [
@@ -200,6 +212,7 @@ def register_segment_routes(
                         memory=memory,
                         context_budget=settings.context_budget,
                         surroundings=pipeline.db_surroundings(conn, seg.chapter_id),
+                        examples=pipeline.chapter_examples(finder, {seg.position: seg.id}),
                     )
                 ]
             except OllamaError as exc:
