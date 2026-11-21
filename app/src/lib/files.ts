@@ -30,6 +30,18 @@ export async function pickSavePath(defaultName: string): Promise<string | null> 
   return (await save({ defaultPath: defaultName, filters: [{ name: "CSV", extensions: ["csv"] }] })) ?? null;
 }
 
+const EXPORT_FILTERS: Record<string, { name: string; extensions: string[] }> = {
+  epub: { name: "EPUB", extensions: ["epub"] },
+  docx: { name: "Word", extensions: ["docx"] },
+  txt: { name: "نص", extensions: ["txt"] },
+};
+
+/** Native "save as" for an export; null if cancelled or outside the app. */
+export async function pickExportPath(defaultName: string, format: string): Promise<string | null> {
+  if (!inTauri()) return null;
+  return (await save({ defaultPath: defaultName, filters: [EXPORT_FILTERS[format]] })) ?? null;
+}
+
 const extension = (path: string) => path.split(".").pop()?.toLowerCase() ?? "";
 const baseName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 

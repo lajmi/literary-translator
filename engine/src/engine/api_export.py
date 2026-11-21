@@ -20,7 +20,7 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
 from engine import db, search
-from engine.export import ExportError, export
+from engine.export import ExportError, Report, collect, default_file_name, export
 
 
 class ExportIn(BaseModel):
@@ -59,6 +59,26 @@ def register_export_routes(app: FastAPI, open_db: Callable[[], AbstractContextMa
             except OSError as exc:
                 raise HTTPException(500, f"cannot write {path}: {exc}") from exc
         return asdict(report) | {"path": str(path)}
+
+    @app.get("/projects/{pid}/export/preview")
+    def export_preview(
+        pid: int,
+        format: Literal["txt", "docx", "epub"] = "epub",
+        first: int | None = None,
+        last: int | None = None,
+        unreviewed: Literal["mark", "plain", "omit"] = "mark",
+    ) -> dict:
+        with open_db() as conn:
+            if db.get_project(conn, pid) is None:
+                raise HTTPException(404, f"project {pid} not found")
+            report = Report()
+            try:
+                book = collect(conn, pid, first, last, unreviewed, report)
+            except ExportError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            total = len(db.list_chapters(conn, pid))
+        name = default_file_name(book, format, report.first, report.last, total)
+        return asdict(report) | {"path": None, "file_name": name}
 
     @app.get("/projects/{pid}/search")
     def search_project(

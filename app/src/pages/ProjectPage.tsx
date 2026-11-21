@@ -1,12 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { Link, useNavigate, useParams } from "react-router";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { del, get, post, type ChapterRow, type TrashedChapter } from "../api";
-import { PlusIcon, TrashIcon } from "../components/Icons";
+import { PlusIcon, SearchIcon, TrashIcon } from "../components/Icons";
 import Modal from "../components/Modal";
 import { useToast } from "../components/Toast";
 import { chapters as chaptersLabel, dateOf, relativeDay, sourceLabel } from "../lib/arabic";
+import ExportDialog from "./export/ExportDialog";
 import EditRateChart from "./learning/EditRateChart";
+import SearchResultsList from "./search/SearchResults";
 import { useProjects } from "./ProjectsPage";
 
 export function useChapterRows(projectId: number) {
@@ -79,6 +81,9 @@ export default function ProjectPage() {
   const rows = useChapterRows(projectId);
   const [confirming, setConfirming] = useState<number | null>(null);
   const [showTrash, setShowTrash] = useState(false);
+  const [params] = useSearchParams(); // ?q=<search>, ?export=1: deep links
+  const [showExport, setShowExport] = useState(params.get("export") === "1");
+  const [query, setQuery] = useState(params.get("q") ?? "");
 
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ["chapters", projectId] });
@@ -120,12 +125,30 @@ export default function ProjectPage() {
           </p>
         </div>
         <div className="toolbar" style={{ alignSelf: "flex-end" }}>
+          <label className="search">
+            <SearchIcon size={14} />
+            <input
+              placeholder="ابحث في النص الإنجليزي أو الترجمة"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => e.key === "Escape" && setQuery("")}
+            />
+          </label>
           <Link to={`/memory/${project.id}`} className="btn">ذاكرة الرواية</Link>
+          <button className="btn" disabled={!list.length} onClick={() => setShowExport(true)}>
+            تصدير
+          </button>
           <Link to={`/projects/${project.id}/chapters/new`} className="btn primary">
             <PlusIcon /> إضافة فصل
           </Link>
         </div>
       </div>
+
+      {query.trim() && (
+        <div className="card search-card">
+          <SearchResultsList projectId={project.id} query={query} />
+        </div>
+      )}
 
       <div className="card" style={{ overflow: "hidden" }}>
         <table className="data">
@@ -206,6 +229,17 @@ export default function ProjectPage() {
         .
       </p>
       {showTrash && <TrashDialog projectId={project.id} onClose={() => setShowTrash(false)} />}
+      {showExport && (
+        <ExportDialog
+          projectId={project.id}
+          chapters={list}
+          onClose={() => setShowExport(false)}
+          onDone={(report) => {
+            setShowExport(false);
+            toast({ message: `صُدِّر إلى ${report.path}` });
+          }}
+        />
+      )}
     </div>
   );
 }

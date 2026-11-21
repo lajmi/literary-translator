@@ -346,3 +346,20 @@ def test_api_export(tmp_path):
         client.post("/projects/99/export", json={"format": "txt", "path": str(target)}).status_code
         == 404
     )
+
+
+def test_api_export_preview(tmp_path):
+    path = tmp_path / "lib.db"
+    with db.connect(path) as conn:
+        pid = make_novel(conn)
+    client = TestClient(create_app(Settings(db_path=path)))
+    r = client.get(f"/projects/{pid}/export/preview", params={"format": "docx", "last": 1})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert (body["file_name"], body["unreviewed"], body["untranslated"]) == (
+        "ظل العبد (1).docx",
+        1,
+        1,
+    )
+    assert not list(tmp_path.glob("*.docx"))  # nothing written
+    assert client.get(f"/projects/{pid}/export/preview", params={"first": 3}).status_code == 422

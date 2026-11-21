@@ -25,6 +25,7 @@ import SourcesModal, { useSources } from "./editor/SourcesModal";
 import HistoryModal, { useRevisions } from "./editor/HistoryModal";
 import SegmentRow from "./editor/SegmentRow";
 import SidePanel from "./editor/SidePanel";
+import SearchResultsList, { MIN_QUERY } from "./search/SearchResults";
 import { useProjects } from "./ProjectsPage";
 
 /** /editor without ids: open the last edited chapter, else the first project. */
@@ -64,7 +65,8 @@ function useHighlightForms(projectId: number) {
 
 function ChapterColumn({ project, chapterId }: { project?: ProjectSummary; chapterId: number }) {
   const navigate = useNavigate();
-  const [q, setQ] = useState("");
+  const [search] = useSearchParams();
+  const [q, setQ] = useState(search.get("q") ?? ""); // ?q= keeps a search open across results
   const list = (project?.chapters ?? []).filter((c) => !q || c.title.toLowerCase().includes(q.toLowerCase()));
   return (
     <aside className="chapters">
@@ -76,8 +78,15 @@ function ChapterColumn({ project, chapterId }: { project?: ProjectSummary; chapt
       </div>
       <label className="search">
         <SearchIcon size={14} />
-        <input placeholder="بحث في الفصول" value={q} onChange={(e) => setQ(e.target.value)} />
+        <input
+          placeholder="بحث في الفصول والنص"
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          onKeyDown={(e) => e.key === "Escape" && setQ("")}
+        />
       </label>
+      {project && <SearchResultsList projectId={project.id} query={q} compact />}
+      {q.trim().length >= MIN_QUERY && list.length > 0 && <div className="search-summary muted">فصول</div>}
       <div className="chapter-list">
         {list.map((c) => {
           const translated = c.total - (c.counts.pending ?? 0) - (c.counts.failed ?? 0);
@@ -146,6 +155,15 @@ export default function EditorPage() {
     if (selected === undefined && segments.length)
       setSelected(segments.some((s) => s.id === wanted) ? wanted : segments[0].id);
   }, [segments, selected, wanted]);
+  // a search result in this chapter (?s= changes without a chapter change)
+  const appliedWanted = useRef(wanted);
+  useEffect(() => {
+    if (wanted !== appliedWanted.current && segments.some((s) => s.id === wanted)) {
+      appliedWanted.current = wanted;
+      setEditing(undefined);
+      setSelected(wanted);
+    }
+  }, [wanted, segments]);
 
   const revisions = useRevisions(selected);
   const alternatives = useMemo(() => {

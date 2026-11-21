@@ -3,6 +3,7 @@ import { useState } from "react";
 import { post, type Learned } from "../../api";
 
 const KIND: Record<Learned["kind"], string> = {
+  update: "تحديث المدخل",
   glossary: "مصطلح",
   phrasebook: "تعبير",
   style: "قاعدة أسلوب",
@@ -39,39 +40,74 @@ export default function LearnedCard({
 }) {
   const refresh = useLearnedRefresh(item.project_id);
   const [editing, setEditing] = useState(false);
+  const isUpdate = item.kind === "update";
   const [kind, setKind] = useState(item.kind);
-  const [en, setEn] = useState(item.en ?? "");
-  const [ar, setAr] = useState(item.final_ar);
+  const [en, setEn] = useState(isUpdate ? "" : (item.en ?? ""));
+  const [ar, setAr] = useState(isUpdate ? (item.target_new ?? "") : item.final_ar);
+  const [keepOld, setKeepOld] = useState(false);
   const [open, setOpen] = useState(false);
   const act = useMutation({
-    mutationFn: (action: "approve" | "reject") =>
-      post(
-        `/projects/${item.project_id}/learned/${item.id}/${action}`,
-        action === "approve" && editing ? { kind, en: en || null, ar } : {},
-      ),
+    mutationFn: (action: "approve" | "reject") => {
+      if (action === "reject") return post(`/projects/${item.project_id}/learned/${item.id}/reject`);
+      const body: Record<string, unknown> = { keep_old: kind === "update" && keepOld };
+      if (editing) Object.assign(body, { kind, ar, en: kind === "update" ? null : en || null });
+      return post(`/projects/${item.project_id}/learned/${item.id}/approve`, body);
+    },
     onSuccess: refresh,
   });
   const others = item.examples.filter((e) => e.segment_id !== currentSegment);
+  const kinds = Object.entries(KIND).filter(([k]) => isUpdate || k !== "update");
+  const entryLabel = item.target_kind === "characters" ? "الشخصية" : "المصطلح";
   return (
     <div className="learned item">
-      <div className="learned-sub">
-        <span className="ar-display struck">{item.machine_ar}</span>
-        <span className="muted">←</span>
-        <strong className="ar-display">{item.final_ar}</strong>
-      </div>
-      <div className="muted" style={{ fontSize: 12.5 }}>
-        <span className="pill">{KIND[item.kind]}</span>{" "}
-        {item.en && <bdi className="en ltr">{item.en}</bdi>} · غيّرتَها {times(item.count)}
-      </div>
+      {isUpdate ? (
+        <>
+          <div className="learned-sub">
+            <span className="ar-display struck">{item.target_old}</span>
+            <span className="muted">←</span>
+            <strong className="ar-display">{item.target_new}</strong>
+          </div>
+          <div className="muted" style={{ fontSize: 12.5 }}>
+            <span className="pill amber">تحديث {entryLabel}</span> <bdi className="en ltr">{item.target_en}</bdi> ·
+            غيّرتَ «{item.machine_ar}» إلى «{item.final_ar}» {times(item.count)}، والذاكرة المعتمدة تعيدها في كل
+            ترجمة.
+          </div>
+          {kind === "update" && (
+            <label className="check sub" style={{ marginTop: 6 }}>
+              <input type="checkbox" checked={keepOld} onChange={(e) => setKeepOld(e.target.checked)} />
+              إبقاء «{item.target_old}» صيغةً مقبولة أيضًا
+            </label>
+          )}
+        </>
+      ) : (
+        <>
+          <div className="learned-sub">
+            <span className="ar-display struck">{item.machine_ar}</span>
+            <span className="muted">←</span>
+            <strong className="ar-display">{item.final_ar}</strong>
+          </div>
+          <div className="muted" style={{ fontSize: 12.5 }}>
+            <span className="pill">{KIND[item.kind]}</span>{" "}
+            {item.en && <bdi className="en ltr">{item.en}</bdi>} · غيّرتَها {times(item.count)}
+          </div>
+        </>
+      )}
 
       {editing && (
         <div className="learned-form">
-          <select value={kind} onChange={(e) => setKind(e.target.value as Learned["kind"])}>
-            {Object.entries(KIND).map(([k, label]) => (
-              <option key={k} value={k}>{label}</option>
+          <select
+            value={kind}
+            onChange={(e) => {
+              const k = e.target.value as Learned["kind"];
+              setKind(k);
+              if (isUpdate) setAr(k === "update" ? (item.target_new ?? "") : item.final_ar);
+            }}
+          >
+            {kinds.map(([k, label]) => (
+              <option key={k} value={k}>{k !== "update" && isUpdate ? `مدخل جديد: ${label}` : label}</option>
             ))}
           </select>
-          {kind !== "style" && (
+          {kind !== "style" && kind !== "update" && (
             <input className="ltr en" value={en} placeholder="English" onChange={(e) => setEn(e.target.value)} />
           )}
           <input value={ar} onChange={(e) => setAr(e.target.value)} />

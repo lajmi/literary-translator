@@ -366,13 +366,58 @@ export interface LearnedExample {
 export interface Learned {
   id: number;
   project_id: number;
-  kind: "glossary" | "phrasebook" | "style";
+  /** "update": the edit changes an approved character/term form (target_*). */
+  kind: "glossary" | "phrasebook" | "style" | "update";
   machine_ar: string;
   final_ar: string;
   en: string | null;
   count: number;
   status: "suggested" | "approved" | "rejected";
   examples: LearnedExample[];
+  target_kind: "characters" | "glossary" | null;
+  target_id: number | null;
+  target_en: string | null;
+  target_old: string | null; // approved Arabic form
+  target_new: string | null; // proposed form
+}
+
+export type ExportFormat = "epub" | "docx" | "txt";
+export type UnreviewedMode = "mark" | "plain" | "omit";
+
+/** What an export wrote (or would write: GET …/export/preview). */
+export interface ExportReport {
+  path: string | null;
+  file_name?: string;
+  chapters: number;
+  paragraphs: number;
+  unreviewed: number;
+  omitted: number;
+  untranslated: number;
+  first: number;
+  last: number;
+}
+
+export type Range = [number, number]; // [start, end) in characters
+
+export interface SearchHit {
+  segment_id: number;
+  chapter_id: number;
+  chapter_number: number;
+  chapter_title: string;
+  position: number;
+  kind: string;
+  status: SegmentStatus;
+  source: string;
+  translation: string;
+  source_marks: Range[];
+  translation_marks: Range[];
+}
+
+export interface SearchResults {
+  query: string;
+  lang: "en" | "ar";
+  total: number;
+  hits: SearchHit[];
 }
 
 export interface ChapterStat {

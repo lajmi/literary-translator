@@ -42,6 +42,9 @@ app/  (Tauri 2 + React + TS)  ──HTTP 127.0.0.1:8765──▶  engine/ (Pytho
 | `memory/learning.py` | Phase 5: edit pairs from the revisions, edit rate per chapter, Arabic word diff, learned suggestions |
 | `memory/examples.py` | Phase 5: bge-m3 embeddings of approved sources (CPU), example search |
 | `api_learning.py`, `cli_learning.py` | Phase 5: stats / learned / embed endpoints and the after-approval `Learner`; `embed`, `stats`, `learn` commands |
+| `export/` | Phase 6: `collect` (DB → format-independent `Book`), writers `txt.py`, `word.py` (DOCX, RTL), `epub.py` (EPUB 3 with stdlib `zipfile`); `fonts/` holds Amiri WOFF subsets (OFL) embedded in EPUBs |
+| `search.py` | Phase 6: FTS5 search, Arabic folding (`fold_ar`, registered in SQLite as `lt_fold_ar`), highlight ranges |
+| `api_export.py`, `cli_export.py` | Phase 6: export / export preview / search endpoints; `export`, `search` commands |
 
 Segment kinds: `heading`, `dialogue`, `narration`.
 Segment statuses: `pending → machine_draft → edited → approved`, plus `failed`
@@ -163,14 +166,49 @@ The revisions table is the source of truth; migration 8 adds `segment_embeddings
   context block they come after the style rules and are dropped after the summary and
   before phrases/terms. If embedding fails, the run continues without examples.
   `engine translate --no-examples` turns them off.
+- **Updates of approved entries** (migration 9): a substitution inside an approved
+  character name/alias or term form whose English occurs in at least half of the edits'
+  sources («الشرطي العجوز» with «العجوز» → «الكهل») becomes kind `update`, not a new entry
+  (the consistency check would undo a new entry). It stores the target (`target_kind`,
+  `target_id`, `target_en`, `target_old`, `target_new`). Approving rewrites that form;
+  `keep_old` keeps the old one accepted: a glossary alias, or a character alias with the
+  same English. Character forms sharing an English name/alias are alternatives in the
+  consistency check (the first is approved and the only one shown to the model). Choosing
+  another kind creates a new entry instead. CLI: `engine approve l<id> [--keep-old]`.
 - **Experiment**: `engine compare <chapter> --with-examples --without-examples` on an
   approved chapter hides that chapter from retrieval and reports each run's edit rate
   against the approved text (per segment too). Without either flag, compare runs as
   `translate` would (with examples).
 
+## Export and search (Phase 6)
+
+- **Export** (`engine.export`): the whole novel or chapters `--from N --to M` (1-based,
+  visible chapters) to TXT, DOCX or EPUB. Text = final text, else machine draft.
+  *Reviewed* = approved or edited; the others follow `unreviewed`: `mark` (default:
+  included with a «غير مُراجَع» marker), `plain`, `omit`. Untranslated paragraphs show a
+  placeholder with `mark` and are left out otherwise. A leading heading segment is the
+  chapter title (else `chapters.title`); scene breaks are kept as written; text is never
+  rewritten (« », line breaks).
+  - DOCX: `w:bidi` on every paragraph, the Normal/heading styles and the section; `w:rtl`,
+    complex-script font (Amiri) and size on every run; children inserted in schema order
+    (Word rejects other orders); justified/centered only (no left/right ambiguity).
+  - EPUB 3 without ebooklib: `mimetype` stored first, `xml:lang="ar" dir="rtl"`
+    everywhere, `page-progression-direction="rtl"`, nav + NCX, Amiri WOFF (Arabic + Latin
+    subsets, 400/700) embedded, identifier = UUID5 of the project (stable across exports).
+    Tests check the structure; `test_epubcheck` runs only if `epubcheck` is on PATH.
+- **Search** (`engine.search`, migration 10): FTS5 tables `search_en` (source, unicode61,
+  prefix queries) and `search_ar` (displayed translation folded by `lt_fold_ar`: no
+  diacritics/tatweel, أ إ آ ٱ → ا, ؤ → و, ئ → ي, ى → ي, ة → ه; trigram, so «الشرطي» finds
+  «والشرطي»). Triggers on `segments` keep them in sync, so **every connection must come
+  from `db.connect`** (it registers `lt_fold_ar`), and a future rebuild of `segments` must
+  recreate the triggers. Deleted rows are filtered at query time. The query language is
+  detected (Arabic letter → translation); all words must match; "quotes" = phrase;
+  Arabic terms under 3 letters fall back to LIKE.
+
 ## Running
 
 Prerequisites: Ollama running, with `ollama pull gemma3:12b` and `ollama pull bge-m3` (examples).
+SQLite must have FTS5 with the trigram tokenizer (3.34+; uv's Python ships 3.5x).
 
 ### Settings
 
@@ -209,6 +247,8 @@ uv run engine embed -p 1                    # embed approved segments (CPU) for 
 uv run engine stats -p 1                    # edit rate per chapter
 uv run engine learn -p 1 [--examples]       # suggestions learned from edits; approve l3 / reject l3
 uv run engine compare 3 --with-examples --without-examples   # do examples help? (approved chapter)
+uv run engine export -p 1 --format epub|docx|txt [--from 2 --to 5] [--out DIR|FILE] [--unreviewed mark|plain|omit]
+uv run engine search -p 1 "old policeman"   # or Arabic: searches the translation
 uv run engine serve --port 8765             # HTTP API on 127.0.0.1
 ```
 
@@ -248,6 +288,10 @@ The CLI forces UTF-8 output itself.
 | GET/POST | `/projects/{id}/learned[?status=]`, `/learned/analyse`, `/learned/{lid}/approve` `{"kind"?, "en"?, "ar"?, "rule"?}`, `/learned/{lid}/reject` | learned suggestions with their examples |
 | GET | `/segments/{id}/learned` | pending suggestions learned from this segment's edit |
 | POST | `/projects/{id}/embed` | embed the project's approved segments now |
+| POST | `/projects/{id}/learned/{lid}/approve` | also `{"keep_old": true}` for an `update` |
+| POST | `/projects/{id}/export` | `{"format": "epub"\|"docx"\|"txt", "path" (absolute, from the save dialog), "first"?, "last"?, "unreviewed"?}`; returns counts |
+| GET | `/projects/{id}/export/preview` | same query params; counts and default `file_name`, nothing written |
+| GET | `/projects/{id}/search?q=&chapter_id=&limit=` | hits in reading order with `source_marks` / `translation_marks` ranges |
 
 CORS allows only the Tauri origins (`http://localhost:1420`, `tauri://localhost`,
 `http://tauri.localhost`). `GET /` redirects to `/docs`.
@@ -312,7 +356,13 @@ The app is the Arabic RTL UI from the approved design (`مترجم أدبي — 
     (`editor/SourcesModal`); also `SegmentRow`, `SidePanel`, `HistoryModal`.
   - `MemoryPage` (+ `memory/EntryForm`; tab "تعلّمتُ من تعديلاتك", `?tab=learned`) and `SettingsPage`.
   - `learning/LearnedCard` (memory tab and editor side panel), `learning/EditRateChart`
-    (plain SVG on the project page; chapter 1 on the right).
+    (plain SVG on the project page; chapter 1 on the right). An `update` card shows the
+    entry's old → new form and a "keep the old form accepted" checkbox.
+  - `export/ExportDialog` (project page "تصدير"): format, chapter range, include unreviewed
+    / show marker, exact counts from the preview endpoint, native save dialog.
+  - `search/SearchResults`: search box on the project page and in the editor's chapter
+    column; a hit opens `/editor/{p}/{c}?s=<segment>&q=<query>`. Deep links: project page
+    `?q=` and `?export=1`.
   - Toasts: `components/Toast`.
 - **No data loss:** `lib/saveQueue.ts` applies edits optimistically and persists them in
   localStorage until PATCH succeeds. Network errors and 5xx retry every 3 s; the editor
