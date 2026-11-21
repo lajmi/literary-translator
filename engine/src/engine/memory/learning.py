@@ -206,9 +206,13 @@ _WORD = re.compile(r"\w+")
 _CLITICS = re.compile("^(?:[وف])?(?:لل|(?:[بكل])?(?:ال)?)")
 
 
+def strip_diacritics(text: str) -> str:
+    return _DIACRITICS.sub("", text)
+
+
 def words(text: str) -> list[str]:
     """Words without diacritics or punctuation."""
-    return _WORD.findall(_DIACRITICS.sub("", text))
+    return _WORD.findall(strip_diacritics(text))
 
 
 @dataclass(frozen=True)
@@ -434,11 +438,24 @@ def _classify(
     return ("glossary" if en[:1].isupper() else "phrasebook"), en
 
 
+def _known_pairs(conn: sqlite3.Connection, project_id: int) -> set[tuple[str, str]]:
+    """(english lower-case, arabic) of every approved name/alias, term and phrase."""
+    pairs: set[tuple[str, str]] = set()
+    for c in store.list_entries(conn, "characters", project_id, "approved"):
+        pairs |= {(en.lower(), ar) for en, ar in c.forms()}  # type: ignore[union-attr]
+    for t in store.list_entries(conn, "glossary", project_id, "approved"):
+        pairs |= {(t.term_en.lower(), ar) for ar in t.arabic_forms()}  # type: ignore[union-attr]
+    for p in store.effective_phrasebook(conn, project_id):
+        pairs.add((p.phrase_en.lower(), p.phrase_ar))
+    return pairs
+
+
 def analyse(conn: sqlite3.Connection, project_id: int, min_count: int = MIN_COUNT) -> list[Learned]:
     """Recompute the substitutions of a project's approved edits and store those
     seen in at least ``min_count`` segments as suggestions. Counts and examples of
-    pending suggestions are refreshed; approved and rejected ones are left alone
-    (a rejected substitution is never proposed again). Returns the pending ones."""
+    pending suggestions are refreshed, and pending ones that no longer qualify are
+    removed; approved and rejected ones are left alone (a rejected substitution is
+    never proposed again). Returns the pending ones."""
     pairs = edit_pairs(conn, project_id=project_id)
     candidates: dict[str, _Candidate] = defaultdict(_Candidate)
     for p in pairs:
@@ -455,11 +472,16 @@ def analyse(conn: sqlite3.Connection, project_id: int, min_count: int = MIN_COUN
         else []
     )
     terms = store.list_entries(conn, "glossary", project_id, "approved")
+    known = _known_pairs(conn, project_id)
+    kept: list[str] = []
     with conn:
         for key, c in frequent.items():
             machine, final = _surface(c.machine), _surface(c.final)
             en = english_counterpart(c.sources, corpus, len(final.split()))
             kind, en = _classify(machine, en, terms)  # type: ignore[arg-type]
+            if en and (en.lower(), final) in known:
+                continue  # the approved memory already says so
+            kept.append(key)
             examples = json.dumps(c.segments)
             conn.execute(
                 "INSERT INTO learned_suggestions "
@@ -471,6 +493,12 @@ def analyse(conn: sqlite3.Connection, project_id: int, min_count: int = MIN_COUN
                 "updated_at = datetime('now') WHERE status = 'suggested'",
                 (project_id, key, kind, machine, final, en, len(c.segments), examples),
             )
+        # pending suggestions that no longer qualify (edits changed, memory knows them)
+        conn.execute(
+            "DELETE FROM learned_suggestions WHERE project_id = ? AND status = 'suggested' "
+            f"AND key NOT IN ({', '.join('?' * len(kept))})",
+            (project_id, *kept),
+        )
     return list_learned(conn, project_id, "suggested")
 
 

@@ -6,6 +6,7 @@ import { PlusIcon, TrashIcon } from "../components/Icons";
 import Modal from "../components/Modal";
 import { useToast } from "../components/Toast";
 import { chapters as chaptersLabel, dateOf, relativeDay, sourceLabel } from "../lib/arabic";
+import EditRateChart from "./learning/EditRateChart";
 import { useProjects } from "./ProjectsPage";
 
 export function useChapterRows(projectId: number) {
@@ -192,6 +193,10 @@ export default function ProjectPage() {
         )}
       </div>
       {remove.error && <div className="error-box">{remove.error.message}</div>}
+
+      <div style={{ marginTop: 18 }}>
+        <EditRateChart projectId={project.id} />
+      </div>
 
       <p className="muted" style={{ marginTop: 16, fontSize: 13 }}>
         اضغط على اسم الفصل لفتحه في المحرر. الفصول المحذوفة تبقى 30 يوماً في{" "}

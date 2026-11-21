@@ -74,6 +74,13 @@ export function useSaveQueue() {
       const { chapterId, ...body } = change;
       try {
         const saved = await patch<Segment>(`/segments/${id}`, body);
+        if (body.status === "approved") {
+          // the engine learns from approvals in the background (suggestions, stats)
+          window.setTimeout(() => {
+            qc.invalidateQueries({ queryKey: ["learned"] });
+            qc.invalidateQueries({ queryKey: ["stats"] });
+          }, 1500);
+        }
         // drop only if nothing newer was queued meanwhile
         if (pending.current[id] === change) delete pending.current[id];
         qc.setQueryData<ChapterDetail>(["chapter", chapterId], (ch) =>

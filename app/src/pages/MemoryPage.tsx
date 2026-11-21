@@ -1,6 +1,6 @@
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { Navigate, useNavigate, useParams } from "react-router";
+import { Navigate, useNavigate, useParams, useSearchParams } from "react-router";
 import {
   del,
   get,
@@ -10,16 +10,18 @@ import {
   type MemoryKind,
   type PhraseEntry,
   type ProjectSummary,
+  type Learned,
   type StyleEntry,
   type Summary,
   type TermEntry,
 } from "../api";
 import { EditIcon, PlusIcon, TrashIcon, UploadIcon } from "../components/Icons";
 import { inTauri, pickFile, pickSavePath } from "../lib/files";
+import LearnedCard, { useLearnedRefresh } from "./learning/LearnedCard";
 import EntryForm from "./memory/EntryForm";
 import { useProjects } from "./ProjectsPage";
 
-type Tab = "characters" | "glossary" | "phrasebook" | "style" | "summaries" | "suggestions";
+type Tab = "characters" | "glossary" | "phrasebook" | "style" | "summaries" | "suggestions" | "learned";
 type Scope = "project" | "global";
 
 const ADD_LABEL: Record<MemoryKind, string> = {
@@ -105,6 +107,40 @@ function Suggestions({ projectId, compact }: { projectId: number; compact?: bool
   );
 }
 
+export function useLearned(projectId: number) {
+  return useQuery({
+    queryKey: ["learned", "project", projectId],
+    queryFn: () => get<Learned[]>(`/projects/${projectId}/learned`),
+  });
+}
+
+/** "Learned" tab: substitutions found in the user's approved edits. */
+function LearnedList({ projectId }: { projectId: number }) {
+  const learned = useLearned(projectId);
+  const refresh = useLearnedRefresh(projectId);
+  const analyse = useMutation({
+    mutationFn: () => post<Learned[]>(`/projects/${projectId}/learned/analyse`),
+    onSuccess: refresh,
+  });
+  return (
+    <div className="card" style={{ padding: 18 }}>
+      <div className="toolbar" style={{ justifyContent: "space-between", marginBottom: 6 }}>
+        <h4 style={{ margin: 0 }}>تعلّمتُ من تعديلاتك · بانتظار اعتمادك</h4>
+        <button className="btn small" onClick={() => analyse.mutate()} disabled={analyse.isPending}>
+          {analyse.isPending ? "جارٍ التحليل…" : "إعادة التحليل"}
+        </button>
+      </div>
+      <p className="muted" style={{ fontSize: 13, marginTop: 0 }}>
+        كل تغيير كرّرته في ثلاثة مقاطع معتمدة أو أكثر يُقترح هنا مصطلحاً أو تعبيراً أو قاعدة أسلوب. لا يُعتمد
+        شيء دون موافقتك.
+      </p>
+      {learned.data?.length === 0 && <p className="muted">لا شيء بعد. اعتمد مزيداً من المقاطع المعدَّلة.</p>}
+      {learned.data?.map((item) => <LearnedCard key={item.id} item={item} />)}
+      {analyse.error && <div className="error-box">{analyse.error.message}</div>}
+    </div>
+  );
+}
+
 function Summaries({ project }: { project: ProjectSummary }) {
   const qc = useQueryClient();
   const results = useQueries({
@@ -144,7 +180,8 @@ export default function MemoryPage() {
   const qc = useQueryClient();
   const projects = useProjects();
   const project = projects.data?.find((p) => p.id === projectId);
-  const [tab, setTab] = useState<Tab>("characters");
+  const [search] = useSearchParams();
+  const [tab, setTab] = useState<Tab>(search.get("tab") === "learned" ? "learned" : "characters");
   const [scope, setScope] = useState<Scope>("project");
   const [form, setForm] = useState<{ kind: MemoryKind; entry: Record<string, unknown> | null } | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -155,6 +192,7 @@ export default function MemoryPage() {
   const styleProject = useEntries<StyleEntry>(projectId, "style", "project");
   const styleGlobal = useEntries<StyleEntry>(projectId, "style", "global");
   const style = scope === "global" ? styleGlobal : styleProject;
+  const learnedCount = useLearned(projectId).data?.length ?? 0;
   const suggCount =
     (chars.data?.filter((c) => c.status === "suggested").length ?? 0) +
     (terms.data?.filter((t) => t.status === "suggested").length ?? 0);
@@ -235,6 +273,7 @@ export default function MemoryPage() {
     ["style", "دليل الأسلوب"],
     ["summaries", "ملخصات الفصول"],
     ["suggestions", `الاقتراحات · ${suggCount}`],
+    ["learned", `تعلّمتُ من تعديلاتك · ${learnedCount}`],
   ];
 
   return (
@@ -408,6 +447,7 @@ export default function MemoryPage() {
 
           {tab === "summaries" && <Summaries project={project} />}
           {tab === "suggestions" && <Suggestions projectId={projectId} />}
+          {tab === "learned" && <LearnedList projectId={projectId} />}
         </div>
 
         <aside>

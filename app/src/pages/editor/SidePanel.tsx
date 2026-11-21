@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "react-router";
-import { get, post, type ContextEntry, type SegmentContext, type Suggestion } from "../../api";
+import { get, post, type ContextEntry, type Learned, type SegmentContext, type Suggestion } from "../../api";
+import LearnedCard from "../learning/LearnedCard";
 
 const TYPE: Record<string, { label: string; cls: string }> = {
   character: { label: "شخصية", cls: "blue" },
@@ -75,6 +76,11 @@ export default function SidePanel({ segmentId, projectId }: { segmentId?: number
     queryFn: () => get<SegmentContext>(`/segments/${segmentId}/context`),
     enabled: segmentId !== undefined,
   });
+  const learned = useQuery({
+    queryKey: ["learned", "segment", segmentId],
+    queryFn: () => get<Learned[]>(`/segments/${segmentId}/learned`),
+    enabled: segmentId !== undefined,
+  });
   if (segmentId === undefined) return <aside className="side muted">اختر مقطعاً.</aside>;
   const data = ctx.data;
   return (
@@ -84,6 +90,21 @@ export default function SidePanel({ segmentId, projectId }: { segmentId?: number
         data.entries.map((e) => <Entity key={`${e.type}${e.id}`} e={e} />)
       ) : (
         <p className="muted" style={{ fontSize: 13 }}>لا أسماء ولا مصطلحات معتمدة في هذا المقطع.</p>
+      )}
+
+      {!!learned.data?.length && (
+        <div className="suggest learned-box">
+          <h4>تعلّمتُ من تعديلك</h4>
+          <p className="muted" style={{ fontSize: 12.5, marginTop: -6 }}>
+            غيّرتَ هذا في عدة مقاطع معتمدة. اعتمده ليُطبَّق في الفصول القادمة.
+          </p>
+          {learned.data.map((item) => (
+            <LearnedCard key={item.id} item={item} compact currentSegment={segmentId} />
+          ))}
+          <Link to={`/memory/${projectId}?tab=learned`} style={{ fontSize: 12.5 }}>
+            كل ما تعلّمته من تعديلاتك
+          </Link>
+        </div>
       )}
 
       {!!data?.suggestions.length && (

@@ -11,6 +11,8 @@ export default function SettingsPage() {
     ["نموذج قراءة الصور", settings.data?.vision_model],
     ["نافذة السياق (num_ctx)", settings.data?.num_ctx],
     ["ميزانية ذاكرة الرواية (رموز)", settings.data?.context_budget],
+    ["نموذج التضمين للأمثلة (على المعالج)", settings.data?.embed_model],
+    ["أدنى تشابه لمثال", settings.data?.example_threshold],
     ["عنوان Ollama", settings.data?.ollama_url],
     ["المحرّك", API_BASE],
     ["قاعدة البيانات", settings.data?.db_path],

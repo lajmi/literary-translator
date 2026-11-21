@@ -33,7 +33,24 @@ from engine.memory.examples import embed_client, embed_pending
 from engine.translator.ollama_client import OllamaError
 
 log = logging.getLogger(__name__)
-EXCERPT = 400  # characters of each example shown in the UI
+EXCERPT = 200  # characters of an example's English source shown in the UI
+WINDOW = 60  # characters shown on each side of the changed words
+
+
+def window(text: str, needle: str, width: int = WINDOW) -> str:
+    """The part of ``text`` around the first ``needle`` (diacritics ignored), with
+    "…" where it was cut; the start of the text if the needle isn't found."""
+    plain = learning.strip_diacritics(text)
+    at = plain.find(learning.strip_diacritics(needle))
+    if at < 0:
+        return text if len(text) <= 2 * width else text[: 2 * width] + " …"
+    # map the position back to the original text (diacritics removed before it)
+    i = seen = 0
+    while i < len(text) and seen < at:
+        seen += text[i] == plain[seen] if seen < len(plain) else 1
+        i += 1
+    start, end = max(0, i - width), min(len(text), i + len(needle) + width)
+    return ("… " if start else "") + text[start:end] + (" …" if end < len(text) else "")
 
 
 class LearnedApproveIn(BaseModel):
@@ -133,8 +150,8 @@ def register_learning_routes(
                     "segment_id": sid,
                     "chapter_id": pairs[sid].chapter_id,
                     "source": pairs[sid].source_text[:EXCERPT],
-                    "machine": pairs[sid].machine_text[:EXCERPT],
-                    "final": pairs[sid].final_text[:EXCERPT],
+                    "machine": window(pairs[sid].machine_text, item.machine_ar),
+                    "final": window(pairs[sid].final_text, item.final_ar),
                 }
                 for sid in item.examples
                 if sid in pairs

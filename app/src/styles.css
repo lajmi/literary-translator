@@ -1184,3 +1184,90 @@ a.btn.primary {
 .new-actions {
   grid-column: 1 / -1;
 }
+
+/* --- learning from edits (Phase 5) --- */
+.learned {
+  border-top: 1px solid var(--amber-border);
+  padding-top: 10px;
+}
+.card .learned {
+  border-top-color: var(--border);
+  padding: 12px 0;
+}
+.learned-sub {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 18px;
+}
+.struck {
+  text-decoration: line-through;
+  color: var(--muted);
+}
+.learned-examples {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 4px;
+  font-size: 13px;
+}
+.learned-examples li {
+  border-inline-start: 3px solid var(--border-strong);
+  padding-inline-start: 8px;
+  margin-bottom: 8px;
+}
+.learned-examples .en {
+  text-align: right;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.struck-line {
+  text-decoration: line-through;
+  color: var(--faint);
+}
+.learned-form {
+  display: grid;
+  gap: 6px;
+  margin-top: 8px;
+}
+.learned-form input,
+.learned-form select {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 6px 8px;
+  font: inherit;
+}
+.edit-chart {
+  padding: 18px;
+  margin-bottom: 18px;
+}
+.edit-chart h4 {
+  margin: 0 0 4px;
+}
+.edit-chart svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin-top: 10px;
+}
+.edit-chart .axis {
+  stroke: var(--border-strong);
+}
+.edit-chart .grid {
+  stroke: var(--border);
+  stroke-dasharray: 3 3;
+}
+.edit-chart .line {
+  fill: none;
+  stroke: var(--primary);
+  stroke-width: 2.5;
+}
+.edit-chart .dot {
+  fill: var(--surface);
+  stroke: var(--primary);
+  stroke-width: 2;
+}
+.edit-chart text {
+  fill: var(--muted);
+  font-size: 13px;
+}

@@ -219,6 +219,8 @@ export interface EngineSettings {
   vision_model: string;
   num_ctx: number;
   context_budget: number;
+  embed_model: string;
+  example_threshold: number;
   ollama_url: string;
   db_path: string;
 }
@@ -349,3 +351,43 @@ export async function postNdjson<E>(path: string, body: unknown, onEvent: (ev: E
 
 /** Text shown for a segment: the human final text, else the machine draft. */
 export const displayed = (s: Segment): string => s.final_text ?? s.machine_text ?? "";
+
+// --- learning from edits (Phase 5) -----------------------------------------------
+
+export interface LearnedExample {
+  segment_id: number;
+  chapter_id: number;
+  source: string;
+  machine: string; // the draft the user started from
+  final: string; // the approved text
+}
+
+/** A substitution the user made in several approved segments (never auto-approved). */
+export interface Learned {
+  id: number;
+  project_id: number;
+  kind: "glossary" | "phrasebook" | "style";
+  machine_ar: string;
+  final_ar: string;
+  en: string | null;
+  count: number;
+  status: "suggested" | "approved" | "rejected";
+  examples: LearnedExample[];
+}
+
+export interface ChapterStat {
+  chapter_id: number;
+  number: number;
+  title: string;
+  approved: number;
+  unchanged: number;
+  unchanged_share: number | null;
+  edit_rate: number | null; // character edit distance / machine text length
+}
+
+export interface ProjectStats {
+  chapters: ChapterStat[];
+  approved: number;
+  unchanged: number;
+  unchanged_share: number | null;
+}

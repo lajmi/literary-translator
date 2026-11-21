@@ -39,6 +39,9 @@ app/  (Tauri 2 + React + TS)  ──HTTP 127.0.0.1:8765──▶  engine/ (Pytho
 | `memory/gender.py` | heuristic gender-agreement check in narration (word before a character's name) |
 | `memory/extract.py`, `memory/summary.py`, `memory/postchapter.py` | suggestions of new names/terms, chapter summaries, run after a chapter completes |
 | `memory/csvio.py`, `api_memory.py` | CSV import/export; REST endpoints for the memory |
+| `memory/learning.py` | Phase 5: edit pairs from the revisions, edit rate per chapter, Arabic word diff, learned suggestions |
+| `memory/examples.py` | Phase 5: bge-m3 embeddings of approved sources (CPU), example search |
+| `api_learning.py`, `cli_learning.py` | Phase 5: stats / learned / embed endpoints and the after-approval `Learner`; `embed`, `stats`, `learn` commands |
 
 Segment kinds: `heading`, `dialogue`, `narration`.
 Segment statuses: `pending → machine_draft → edited → approved`, plus `failed`
@@ -71,7 +74,8 @@ Image import (`ocr.py`), PNG only (JPEG/WebP: convert first; no Pillow):
 - OCR runs at temperature 0, with `num_predict` capped at 4096 so a looping model stops.
 
 To change the schema, **append** a migration to `db.MIGRATIONS`. Never edit an
-existing one.
+existing one. Before migrating an existing database file, `db.connect` copies it to
+`<name>.bak-v<old version>-<timestamp>` next to it.
 
 ## Novel memory (Phase 3)
 
@@ -127,15 +131,53 @@ with strict isolation between novels and a small context (8B–12B models, 4–8
 Schema changes for the memory are migration 3. It only ALTERs and CREATEs; allowed
 values are enforced by triggers.
 
+## Learning from edits (Phase 5)
+
+The revisions table is the source of truth; migration 8 adds `segment_embeddings` and
+`learned_suggestions`.
+
+- **Edit pairs** (`learning.edit_pairs`): for each approved, visible segment, the machine
+  draft the user started from (replayed from the revisions: a chapter re-translation
+  that left a human text on screen doesn't count) → the approved text, plus the source.
+  Pairs with an empty machine text are dropped; unchanged ones are kept for statistics.
+- **Statistics** (`engine stats -p`, `GET /projects/{id}/stats`, chart on the project
+  page): per chapter, edit rate = character Levenshtein distance / machine text length,
+  and the share approved unchanged. A falling line means learning works.
+- **Learned suggestions** (`engine learn -p`, Novel memory "Learned" tab, "تعلّمتُ من
+  تعديلك" card in the editor): word diff of machine vs final (diacritics and
+  punctuation ignored, shared clitics و ف ب ك ل ال stripped, ≤4 words, replacements
+  only). A substitution in ≥3 approved segments becomes a suggestion: an approved term
+  that keeps being replaced → glossary correction of that term; an English 1–3-word
+  n-gram shared by every source (rarest in the project) → glossary if capitalised, else
+  phrasebook; otherwise a style rule «اكتب X بدلًا من Y». Never auto-approved; rejected
+  ones are never proposed again; ones the approved memory already contains are skipped.
+  `engine approve l<id>` / `reject l<id>`, or the UI (kind/English/Arabic editable).
+- **Examples**: approved sources are embedded with `embed_model` (bge-m3) via
+  `/api/embed` with `num_gpu: 0`, so the translation model keeps the GPU. Measured on
+  this machine: 16–21 paragraphs/s, 32 ms per query, 13 s cold load. Incremental (by
+  model + sha1 of the source), after each approval (background `Learner`) and with
+  `engine embed [-p]`. Search is pure-Python cosine (vectors stored normalised; 0.2 s
+  for 17k vectors); above 20k vectors, ask before adding sqlite-vec. Up to 3 examples per
+  batch, similarity ≥ `example_threshold` (0.75: 99% of unrelated paragraph pairs score
+  below 0.71), same novel first, never the segment itself, sources ≤ 600 chars. In the
+  context block they come after the style rules and are dropped after the summary and
+  before phrases/terms. If embedding fails, the run continues without examples.
+  `engine translate --no-examples` turns them off.
+- **Experiment**: `engine compare <chapter> --with-examples --without-examples` on an
+  approved chapter hides that chapter from retrieval and reports each run's edit rate
+  against the approved text (per segment too). Without either flag, compare runs as
+  `translate` would (with examples).
+
 ## Running
 
-Prerequisites: Ollama running, with `ollama pull gemma3:12b` (and `bge-m3` for later phases).
+Prerequisites: Ollama running, with `ollama pull gemma3:12b` and `ollama pull bge-m3` (examples).
 
 ### Settings
 
 `uv run engine settings` prints the settings file path and effective values. The file is
 JSON, e.g. `{"model": "gemma3:12b", "num_ctx": 8192}` (keys: `model`, `num_ctx`,
-`ollama_url`, `db_path`, `vision_model`; unknown keys are an error). Location: `~/.config/literary-translator/settings.json`
+`ollama_url`, `db_path`, `vision_model`, `context_budget`, `embed_model`, `example_threshold`;
+unknown keys are an error). Location: `~/.config/literary-translator/settings.json`
 on Linux, `%LOCALAPPDATA%\literary-translator\settings.json` on Windows, or `$LT_SETTINGS`.
 Precedence: CLI flag > environment variable > settings file > built-in default.
 Tests never read the real file (autouse fixture in `tests/conftest.py`).
@@ -163,6 +205,10 @@ uv run engine glossary list|add|edit|delete|export|import -p 1 ...
 uv run engine characters ... -p 1           # --alias "the old policeman=الشرطي العجوز"
 uv run engine phrasebook ... --global | -p 1   (--effective to see the merge)
 uv run engine style ... --global | -p 1
+uv run engine embed -p 1                    # embed approved segments (CPU) for examples
+uv run engine stats -p 1                    # edit rate per chapter
+uv run engine learn -p 1 [--examples]       # suggestions learned from edits; approve l3 / reject l3
+uv run engine compare 3 --with-examples --without-examples   # do examples help? (approved chapter)
 uv run engine serve --port 8765             # HTTP API on 127.0.0.1
 ```
 
@@ -198,6 +244,10 @@ The CLI forces UTF-8 output itself.
 | POST | `/chapters/{id}/segments` | `{"source_text", "after_segment_id" (null = top), "final_text"?}`: insert and renumber |
 | DELETE | `/segments/{id}` | remove and renumber (revision `deleted`); `POST /segments/{id}/restore` undoes it |
 | … | `/projects/{id}/memory/...`, `/memory/global/...` | novel memory (see `api_memory.py`; CSV `import`/`export` take a path) |
+| GET | `/projects/{id}/stats` | edit rate and unchanged share per chapter |
+| GET/POST | `/projects/{id}/learned[?status=]`, `/learned/analyse`, `/learned/{lid}/approve` `{"kind"?, "en"?, "ar"?, "rule"?}`, `/learned/{lid}/reject` | learned suggestions with their examples |
+| GET | `/segments/{id}/learned` | pending suggestions learned from this segment's edit |
+| POST | `/projects/{id}/embed` | embed the project's approved segments now |
 
 CORS allows only the Tauri origins (`http://localhost:1420`, `tauri://localhost`,
 `http://tauri.localhost`). `GET /` redirects to `/docs`.
@@ -260,7 +310,9 @@ The app is the Arabic RTL UI from the approved design (`مترجم أدبي — 
   - `EditorPage`: chapter column + side panel, numbered sections, delete with undo,
     "إدراج مقطع هنا" opening `editor/NewSegmentCard`, original pages
     (`editor/SourcesModal`); also `SegmentRow`, `SidePanel`, `HistoryModal`.
-  - `MemoryPage` (+ `memory/EntryForm`) and `SettingsPage`.
+  - `MemoryPage` (+ `memory/EntryForm`; tab "تعلّمتُ من تعديلاتك", `?tab=learned`) and `SettingsPage`.
+  - `learning/LearnedCard` (memory tab and editor side panel), `learning/EditRateChart`
+    (plain SVG on the project page; chapter 1 on the right).
   - Toasts: `components/Toast`.
 - **No data loss:** `lib/saveQueue.ts` applies edits optimistically and persists them in
   localStorage until PATCH succeeds. Network errors and 5xx retry every 3 s; the editor

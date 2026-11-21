@@ -238,6 +238,15 @@ def test_analyse_kinds(conn):
     assert (found["نيفيس"].kind, found["نيفيس"].en) == ("glossary", "Nephis")
 
 
+def test_known_memory_is_not_proposed_again(conn, edited):
+    pid, _ = edited
+    assert len(learning.analyse(conn, pid)) == 1
+    alias = store.Alias("policeman", "الضابط")
+    store.add(conn, store.Character(pid, "Sunny", "صني", "male", aliases=(alias,)))
+    assert learning.analyse(conn, pid) == []  # and the pending one is cleared
+    assert learning.list_learned(conn, pid) == []
+
+
 def test_approve_and_reject(conn, edited):
     pid, _ = edited
     (item,) = learning.analyse(conn, pid)
@@ -532,6 +541,15 @@ def test_approval_embeds_and_learns_in_the_background(api):
     assert c.post(f"/projects/{pid}/learned/{item['id']}/approve").status_code == 409
     assert c.get(f"/projects/{pid}/learned").json() == []
     assert c.get(f"/projects/{pid}/learned?status=approved").json()[0]["status"] == "approved"
+
+
+def test_example_window():
+    from engine.api_learning import window
+
+    text = "أ" * 100 + " قالَ الشرطيُّ " + "ب" * 100
+    w = window(text, "الشرطي", width=10)
+    assert w.startswith("… ") and w.endswith(" …") and "الشرطيُّ" in w
+    assert window("قصير", "غير موجود") == "قصير"
 
 
 def test_reject_analyse_embed_endpoints(api):
