@@ -28,5 +28,9 @@ Thumbs.db
 
 # Local samples and comparison reports (contain novel text)
 compare-*.md
+compare-*.txt
 engine/*.png
 engine/reports/
+
+# The user's own glossary export
+engine/glossary.csv
