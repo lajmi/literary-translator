@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { get, type SourcePage } from "../../api";
 import Modal from "../../components/Modal";
-import { API_BASE } from "../../config";
+import { apiBase } from "../../config";
 
 export function useSources(chapterId: number) {
   return useQuery({
@@ -34,7 +34,7 @@ export default function SourcesModal({ chapterId, onClose }: { chapterId: number
             <bdi>{page.original_name}</bdi> · {page.method === "ocr" ? "قرأها نموذج الرؤية" : "نص مستخرج من الملف"}
           </div>
           <img
-            src={`${API_BASE}/chapters/${chapterId}/sources/${page.page_no}/image`}
+            src={`${apiBase()}/chapters/${chapterId}/sources/${page.page_no}/image`}
             alt={`page ${page.page_no}`}
             style={{ width: "100%", border: "1px solid var(--border)", borderRadius: 8 }}
           />

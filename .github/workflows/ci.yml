@@ -46,3 +46,19 @@ jobs:
       - run: npm ci
       - name: Type-check and build the frontend
         run: npm run build
+
+  sidecar:
+    name: sidecar (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        working-directory: app/src-tauri/sidecar
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Start/stop/port tests of the engine process
+        run: cargo test

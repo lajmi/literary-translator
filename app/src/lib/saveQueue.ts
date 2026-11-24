@@ -35,6 +35,10 @@ function persist(pending: Record<number, Pending>) {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(pending));
 }
 
+/** Edits not yet saved by the engine (checked before replacing the library, where
+ * their segment ids would mean something else). */
+export const unsavedEdits = (): number => Object.keys(load()).length;
+
 export function useSaveQueue() {
   const qc = useQueryClient();
   const pending = useRef<Record<number, Pending>>(load());

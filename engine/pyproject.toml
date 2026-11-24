@@ -1,6 +1,6 @@
 [project]
 name = "engine"
-version = "0.1.0"
+version = "0.0.0" # the real version is in ../app/package.json (engine.version)
 description = "Offline EN->AR literary translation engine (local Ollama)."
 readme = "README.md"
 authors = [

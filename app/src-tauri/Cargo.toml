@@ -1,9 +1,13 @@
+[workspace]
+members = ["sidecar"]
+
 [package]
 name = "app"
-version = "0.1.0"
-description = "A Tauri App"
-authors = ["you"]
+version = "0.0.0" # the app's version is in ../package.json (see tauri.conf.json)
+description = "Translates English novels into literary Arabic, offline"
+authors = ["literary-translator"]
 edition = "2024"
+default-run = "app"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
@@ -23,6 +27,7 @@ tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri-plugin-dialog = "2"
+lt-sidecar = { path = "sidecar" }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

@@ -1,7 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
-import { NavLink, Outlet, useLocation } from "react-router";
-import { get, type Health } from "../api";
+import { useState } from "react";
+import { Navigate, NavLink, Outlet, useLocation } from "react-router";
+import { get, type Health, type SetupInfo } from "../api";
+import { apiBase } from "../config";
 import { BookIcon, ColumnsIcon, GearIcon, UsersIcon } from "./Icons";
+import { OllamaMissing, useOllama } from "./Ollama";
 
 const NAV = [
   { to: "/", label: "المشاريع", icon: <BookIcon />, end: true },
@@ -16,7 +19,7 @@ export function useHealth() {
     queryKey: ["health"],
     queryFn: async (): Promise<Health> => {
       try {
-        return await get<Health>("/health");
+        return (await (await fetch(`${apiBase()}/health`)).json()) as Health;
       } catch (err) {
         // 503 still carries a body; a network error means the engine itself is down
         return { status: "error", ollama: false, model: "", model_available: false, detail: String(err) };
@@ -50,10 +53,33 @@ function ModelCard() {
   );
 }
 
+/** Shown on start when Ollama isn't there; editing and exporting work without it. */
+function OllamaGate({ children }: { children: React.ReactNode }) {
+  const ollama = useOllama();
+  const [dismissed, setDismissed] = useState(false);
+  const { pathname } = useLocation();
+  if (ollama.data?.running && !dismissed) setDismissed(true); // seen running: never interrupt later
+  if (!ollama.data || ollama.data.running || dismissed || pathname === "/settings") return children;
+  return (
+    <div className="page">
+      <div className="card fullscreen-card">
+        <h1>Ollama {ollama.data.binary ? "لا يعمل" : "غير مثبّت"}</h1>
+        <OllamaMissing status={ollama.data} checking={ollama.isFetching} onCheck={() => ollama.refetch()} />
+        <button className="linklike inline muted" style={{ marginTop: 18 }} onClick={() => setDismissed(true)}>
+          متابعة دون ترجمة (للمراجعة والتصدير)
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export default function Layout() {
   const { pathname } = useLocation();
   const rail = pathname.startsWith("/editor"); // the editor needs the width
   const { data } = useHealth();
+  const setup = useQuery({ queryKey: ["setup"], queryFn: () => get<SetupInfo>("/setup"), staleTime: Infinity });
+  if (setup.data?.needed) return <Navigate to="/setup" replace />;
+  if (setup.isLoading) return null;
   return (
     <div className="app">
       <aside className={`sidebar ${rail ? "rail" : ""}`}>
@@ -93,7 +119,9 @@ export default function Layout() {
         )}
       </aside>
       <main className="main">
-        <Outlet />
+        <OllamaGate>
+          <Outlet />
+        </OllamaGate>
       </main>
     </div>
   );

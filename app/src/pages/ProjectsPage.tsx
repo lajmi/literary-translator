@@ -167,7 +167,7 @@ export default function ProjectsPage() {
 
       {projects.error && (
         <div className="error-box">
-          لا يمكن الاتصال بالمحرّك. شغّله بالأمر <code className="ltr">uv run engine serve</code> ثم أعد المحاولة.
+          {projects.error.message}
         </div>
       )}
 

@@ -14,6 +14,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { createHashRouter, RouterProvider } from "react-router";
+import Boot from "./components/Boot";
 import Layout from "./components/Layout";
 import { ToastProvider } from "./components/Toast";
 import EditorPage, { EditorIndex } from "./pages/EditorPage";
@@ -22,6 +23,7 @@ import NewChapterPage from "./pages/NewChapterPage";
 import ProjectPage from "./pages/ProjectPage";
 import ProjectsPage from "./pages/ProjectsPage";
 import SettingsPage from "./pages/SettingsPage";
+import SetupPage from "./pages/SetupPage";
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false, staleTime: 5_000 } },
@@ -29,6 +31,7 @@ const queryClient = new QueryClient({
 
 // Hash routing: works the same with the dev server and Tauri's custom protocol.
 const router = createHashRouter([
+  { path: "/setup", element: <SetupPage /> },
   {
     element: <Layout />,
     children: [
@@ -48,7 +51,9 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
     <QueryClientProvider client={queryClient}>
       <ToastProvider>
-        <RouterProvider router={router} />
+        <Boot>
+          <RouterProvider router={router} />
+        </Boot>
       </ToastProvider>
     </QueryClientProvider>
   </React.StrictMode>,

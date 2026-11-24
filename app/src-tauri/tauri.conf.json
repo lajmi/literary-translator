@@ -1,7 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "literary-translator",
-  "version": "0.1.0",
+  "productName": "Literary Translator",
+  "mainBinaryName": "literary-translator",
+  "version": "../package.json",
   "identifier": "com.literarytranslator.app",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -22,14 +23,21 @@
     "security": {
       "csp": {
         "default-src": "'self'",
-        "connect-src": "'self' ipc: http://ipc.localhost http://127.0.0.1:8765",
-        "img-src": "'self' data: blob: asset: http://asset.localhost http://127.0.0.1:8765",
+        "connect-src": "'self' ipc: http://ipc.localhost http://127.0.0.1:*",
+        "img-src": "'self' data: blob: asset: http://asset.localhost http://127.0.0.1:*",
         "style-src": "'self' 'unsafe-inline'",
         "font-src": "'self' data:"
       },
       "assetProtocol": {
         "enable": true,
-        "scope": ["**/*.jpg", "**/*.jpeg", "**/*.webp", "**/*.JPG", "**/*.JPEG", "**/*.WEBP"]
+        "scope": [
+          "**/*.jpg",
+          "**/*.jpeg",
+          "**/*.webp",
+          "**/*.JPG",
+          "**/*.JPEG",
+          "**/*.WEBP"
+        ]
       }
     }
   },
@@ -42,6 +50,10 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "category": "Productivity",
+    "publisher": "literary-translator",
+    "shortDescription": "مترجم أدبي: ترجمة الروايات إلى العربية دون إنترنت",
+    "longDescription": "Translates English novels into literary Arabic with a local model (Ollama). Nothing leaves your computer."
   }
 }

@@ -7,10 +7,10 @@ Windows 10/11.
 ## Architecture
 
 ```
-app/  (Tauri 2 + React + TS)  ──HTTP 127.0.0.1:8765──▶  engine/ (Python 3.12, FastAPI)
+app/  (Tauri 2 + React + TS)  ──HTTP 127.0.0.1:<port>─▶  engine/ (Python 3.12, FastAPI)
                                                              │
                                                              ├─▶ Ollama http://localhost:11434
-                                                             │     chat: gemma3:12b (default)   embeddings: bge-m3 (later)
+                                                             │     chat: gemma3:12b (default)   embeddings: bge-m3
                                                              └─▶ SQLite, one file per user
                                                                    (platformdirs user data dir / library.db)
 ```
@@ -44,6 +44,8 @@ app/  (Tauri 2 + React + TS)  ──HTTP 127.0.0.1:8765──▶  engine/ (Pytho
 | `api_learning.py`, `cli_learning.py` | Phase 5: stats / learned / embed endpoints and the after-approval `Learner`; `embed`, `stats`, `learn` commands |
 | `export/` | Phase 6: `collect` (DB → format-independent `Book`), writers `txt.py`, `word.py` (DOCX, RTL), `epub.py` (EPUB 3 with stdlib `zipfile`); `fonts/` holds Amiri WOFF subsets (OFL) embedded in EPUBs |
 | `search.py` | Phase 6: FTS5 search, Arabic folding (`fold_ar`, registered in SQLite as `lt_fold_ar`), highlight ranges |
+| `serve.py`, `logs.py`, `local_only.py`, `version.py`, `jobs.py` | Phase 7: sidecar mode, log files, refusing other sites, the version, busy state |
+| `ollama_admin.py`, `backup.py`, `api_system.py`, `memory/seeds.py` | Phase 7: model manager, backups/restore/export, their endpoints, seeds |
 | `api_export.py`, `cli_export.py` | Phase 6: export / export preview / search endpoints; `export`, `search` commands |
 
 Segment kinds: `heading`, `dialogue`, `narration`.
@@ -78,7 +80,9 @@ Image import (`ocr.py`), PNG only (JPEG/WebP: convert first; no Pillow):
 
 To change the schema, **append** a migration to `db.MIGRATIONS`. Never edit an
 existing one. Before migrating an existing database file, `db.connect` copies it to
-`<name>.bak-v<old version>-<timestamp>` next to it.
+`<name>.bak-v<old version>-<timestamp>` next to it. Each migration takes the write lock
+and checks the version again (two engines may open a library at once); a library from a
+newer version raises `DatabaseTooNewError`.
 
 ## Novel memory (Phase 3)
 
@@ -205,6 +209,46 @@ The revisions table is the source of truth; migration 8 adds `segment_embeddings
   detected (Arabic letter → translation); all words must match; "quotes" = phrase;
   Arabic terms under 3 letters fall back to LIKE.
 
+## Packaged app (Phase 7)
+
+- **Version:** only in `app/package.json` (`npm version X.Y.Z --no-git-tag-version`). Tauri
+  reads it, the engine reads it (`engine.version`; frozen: a bundled `VERSION`). Cargo.toml
+  and pyproject.toml say 0.0.0 on purpose.
+- **Sidecar:** PyInstaller one-folder build (`engine/packaging/lt-engine.spec` →
+  `engine/dist/lt-engine`), bundled as a Tauri *resource* folder: `externalBin` only takes
+  single files, and the program needs `_internal/` beside it. `tauri.package.conf.json`
+  adds the resource, so only packaging builds need the frozen engine.
+- **Contract** (`engine/serve.py` ↔ `app/src-tauri/sidecar`): `serve --sidecar --port 0`
+  binds a free port itself; JSON lines on stdout (`starting` with `log_dir`, `listening`
+  with `port`); ready when `GET /health?engine_only=true` is 200 (plain `/health` is 503
+  without Ollama); the engine exits when its stdin closes, so neither closing, crashing
+  nor killing the app leaves it behind. `lt-sidecar` is a Tauri-free crate so its tests
+  run on Windows too; `src/engine.rs` connects it to Tauri (`engine_status`,
+  `restart_engine`, `open_logs_folder`).
+- **UI start:** `config.ts` (`apiBase()`, the port can change) and `components/Boot`
+  (splash, failure screen over the app). `tauri dev` uses port 8765, or `LT_ENGINE_BIN`.
+- **Names:** productName is "Literary Translator" so the Windows install folder
+  (`%LOCALAPPDATA%\Literary Translator`) isn't the data folder
+  (`%LOCALAPPDATA%\literary-translator`). Never make them equal.
+- **Logs:** platformdirs log folder, `engine.log`, rotating. No access log: URLs contain
+  search words from the manuscript. Never log text.
+- **Requests** with a foreign `Origin` or `Host` get 403 (`LocalOnly`).
+- **Models:** `/ollama` (installed, required, loaded with GPU split), background downloads
+  (`PullManager`), `PATCH /settings` applies live (`LiveSettings`) and is saved. **Ollama
+  cloud models are refused everywhere** (`is_remote_model`): they look local but send the
+  text away.
+- **Backups** in `<data folder>/backups`: daily (last 7), manual, before-restore. Restore
+  verifies and migrates a temporary copy first, saves the current library, and is
+  refused while a translation or import runs (`Jobs`); the UI refuses while edits are
+  unsaved. "Export all data" = zip of library, page images and memory CSVs; restoring
+  accepts it.
+- **First run:** `GET /setup` `needed` = wizard not done and no projects. Seeds are loaded
+  by the wizard (`POST /setup/seed`), only into an empty global scope.
+- **Build:** `npm run engine` then `NO_STRIP=1 npm run package` in `app/` (on Linux add
+  `APPIMAGE_EXTRACT_AND_RUN=1` without FUSE). `engine/packaging/smoke.py` tests a frozen
+  engine. `.github/workflows/release.yml` builds NSIS, deb and AppImage on tags `v*` into
+  a draft release after a Windows install test; then follow `docs/windows-test.md`.
+
 ## Running
 
 Prerequisites: Ollama running, with `ollama pull gemma3:12b` and `ollama pull bge-m3` (examples).
@@ -214,8 +258,8 @@ SQLite must have FTS5 with the trigram tokenizer (3.34+; uv's Python ships 3.5x)
 
 `uv run engine settings` prints the settings file path and effective values. The file is
 JSON, e.g. `{"model": "gemma3:12b", "num_ctx": 8192}` (keys: `model`, `num_ctx`,
-`ollama_url`, `db_path`, `vision_model`, `context_budget`, `embed_model`, `example_threshold`;
-unknown keys are an error). Location: `~/.config/literary-translator/settings.json`
+`ollama_url`, `db_path`, `vision_model`, `context_budget`, `embed_model`, `example_threshold`,
+`setup_done`; unknown keys are an error). Location: `~/.config/literary-translator/settings.json`
 on Linux, `%LOCALAPPDATA%\literary-translator\settings.json` on Windows, or `$LT_SETTINGS`.
 Precedence: CLI flag > environment variable > settings file > built-in default.
 Tests never read the real file (autouse fixture in `tests/conftest.py`).
@@ -249,7 +293,7 @@ uv run engine learn -p 1 [--examples]       # suggestions learned from edits; ap
 uv run engine compare 3 --with-examples --without-examples   # do examples help? (approved chapter)
 uv run engine export -p 1 --format epub|docx|txt [--from 2 --to 5] [--out DIR|FILE] [--unreviewed mark|plain|omit]
 uv run engine search -p 1 "old policeman"   # or Arabic: searches the translation
-uv run engine serve --port 8765             # HTTP API on 127.0.0.1
+uv run engine serve --port 8765             # HTTP API on 127.0.0.1 (--sidecar: for the app)
 ```
 
 Global options: `--db PATH`, `--model NAME`, `--ollama-url URL` (local only).
@@ -264,7 +308,8 @@ The CLI forces UTF-8 output itself.
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/health` | 200 if Ollama is up and the model is pulled, else 503 with `detail` |
+| GET | `/health` | 200 if Ollama is up and the model is pulled, else 503 with `detail`; `?engine_only=true`: the engine answers |
+| … | `/ollama…`, `/backups…`, `/data…`, `/setup…`, `/about`, `PATCH /settings` | packaged app, see `api_system.py` |
 | POST | `/projects` | `{"title": ...}` |
 | POST | `/chapters/import` | `{"project_id", "path", "title"?}`: a local file path (from the Tauri file dialog) |
 | POST | `/chapters/{id}/translate` | `?retranslate=true` optional; streams NDJSON `Progress` events (`start`, `token`, `group`, `done`, or `error`) |
@@ -275,7 +320,7 @@ The CLI forces UTF-8 output itself.
 | PATCH | `/segments/{id}` | `{"final_text"?, "status"?}`; every change of text writes a revision |
 | POST | `/segments/{id}/translate` | re-translate one segment with memory (replaces the displayed text; previous text kept in revisions) |
 | GET | `/segments/{id}/revisions`, `/segments/{id}/context` | edit history; names/terms found, style rules, suggestions |
-| GET | `/settings` | read-only effective settings |
+| GET | `/settings` | effective settings (`PATCH` changes the default models) |
 | GET | `/projects/{id}/chapters` | chapter table: number, title, source_type, pages, counts by status, created_at, updated_at |
 | POST | `/projects/{id}/chapters` | `{"title", "sections": [...]}`: typed chapter. Exactly one section with blank-line paragraphs goes through the segmenter; otherwise one segment per section |
 | POST | `/projects/{id}/chapters/import` | `{"paths": [...], "images"?: [{"name", "png_base64"}], "mode": "one_chapter" \| "chapter_per_file", "title"?}`; streams NDJSON `file`, `page`, `chapter`, `error`, `done`. A failing file is reported and the others continue |
@@ -342,7 +387,7 @@ npm run build           # type-check + build the frontend only (what CI runs)
 ```
 
 The app is the Arabic RTL UI from the approved design (`مترجم أدبي — تصميم الواجهة.pdf`):
-- `src/config.ts` is the only place that knows the engine URL (Phase 7: sidecar).
+- `src/config.ts` is the only place that knows the engine URL (`apiBase()`).
 - `src/api.ts` has typed API calls and the NDJSON stream reader.
 - Pages (design screens 1–6):
   - `ProjectsPage`: the dashboard; a card opens `ProjectPage`.
@@ -354,7 +399,8 @@ The app is the Arabic RTL UI from the approved design (`مترجم أدبي — 
   - `EditorPage`: chapter column + side panel, numbered sections, delete with undo,
     "إدراج مقطع هنا" opening `editor/NewSegmentCard`, original pages
     (`editor/SourcesModal`); also `SegmentRow`, `SidePanel`, `HistoryModal`.
-  - `MemoryPage` (+ `memory/EntryForm`; tab "تعلّمتُ من تعديلاتك", `?tab=learned`) and `SettingsPage`.
+  - `MemoryPage` (+ `memory/EntryForm`; tab "تعلّمتُ من تعديلاتك", `?tab=learned`), `SettingsPage` (models, data, about) and
+    `SetupPage` (first-run wizard). `components/ModelManager` is shared by both.
   - `learning/LearnedCard` (memory tab and editor side panel), `learning/EditRateChart`
     (plain SVG on the project page; chapter 1 on the right). An `update` card shows the
     entry's old → new form and a "keep the old form accepted" checkbox.
@@ -394,8 +440,8 @@ env -u GTK_PATH -u GTK_EXE_PREFIX -u GTK_IM_MODULE_FILE -u GSETTINGS_SCHEMA_DIR 
     XDG_CONFIG_DIRS="$XDG_CONFIG_DIRS_VSCODE_SNAP_ORIG" npm run tauri dev
 ```
 
-CI (`.github/workflows/ci.yml`) runs engine lint and tests on ubuntu-latest and windows-latest,
-and type-checks and builds the frontend on ubuntu-latest.
+CI (`.github/workflows/ci.yml`) runs engine lint and tests and the sidecar crate's tests
+(`cargo test` in `app/src-tauri/sidecar`) on ubuntu-latest and windows-latest, and type-checks and builds the frontend on ubuntu-latest.
 
 ## Rules
 
@@ -407,7 +453,7 @@ and type-checks and builds the frontend on ubuntu-latest.
   or remote calls.
 - Keep modules small, typed and documented. Avoid premature abstractions.
 - **Dependencies:** ask before adding any. The current set is fastapi, uvicorn, httpx, pydantic,
-  python-docx and platformdirs, plus pytest and ruff for dev.
+  python-docx and platformdirs, plus pytest and ruff for dev and pyinstaller (group `package`).
   (`/chapters/import` takes a path rather than an upload so that `python-multipart` isn't needed.)
 - Run `uv run pytest` and `uv run ruff check .` after every change.
 - Prompts are in Arabic. Dialogue uses « ». Proper names are transliterated consistently.

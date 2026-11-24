@@ -1,0 +1,117 @@
+# Installers for tags v*: Windows (NSIS) and Linux (deb, AppImage), as a draft release.
+# The version is app/package.json; the tag must match it.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch: # build the installers without releasing
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # the oldest Ubuntu with WebKitGTK 4.1, so the AppImage runs on older systems too
+        os: [ubuntu-22.04, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag must match app/package.json
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          version=$(node -p "require('./app/package.json').version")
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME but app/package.json says $version"; exit 1
+          fi
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev \
+            libayatana-appindicator3-dev build-essential patchelf
+      - name: Freeze the engine
+        working-directory: engine
+        run: |
+          uv sync --locked --group package
+          uv run --group package pyinstaller --noconfirm packaging/lt-engine.spec
+          uv run python packaging/smoke.py --runs 3
+      - name: Sidecar tests with the frozen engine
+        working-directory: app/src-tauri
+        shell: bash
+        env:
+          LT_ENGINE_BIN: ${{ github.workspace }}/engine/dist/lt-engine/lt-engine${{ runner.os == 'Windows' && '.exe' || '' }}
+        run: cargo test -p lt-sidecar
+      - run: npm ci
+        working-directory: app
+      - name: Installers
+        working-directory: app
+        env:
+          NO_STRIP: "1" # stripping would damage the bundled engine's libraries
+          APPIMAGE_EXTRACT_AND_RUN: "1" # no FUSE on the runner
+        run: npm run package
+      - name: Sizes
+        shell: bash
+        run: ls -l app/src-tauri/target/release/bundle/{nsis,deb,appimage}/*.{exe,deb,AppImage} 2>/dev/null | tee -a "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installers-${{ runner.os }}
+          if-no-files-found: error
+          path: |
+            app/src-tauri/target/release/bundle/nsis/*.exe
+            app/src-tauri/target/release/bundle/deb/*.deb
+            app/src-tauri/target/release/bundle/appimage/*.AppImage
+
+  install-test:
+    name: install, run, uninstall (Windows)
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: installers-Windows
+          path: installers
+      - name: Install, start, check, close, uninstall
+        shell: pwsh
+        run: |
+          $installer = (Get-ChildItem installers -Recurse -Filter *.exe | Select-Object -First 1).FullName
+          ./packaging/windows-install-test.ps1 -Installer $installer
+
+  release:
+    name: draft release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, install-test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: installers
+          merge-multiple: true
+      - name: Create a draft release with the installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          find installers -type f -print0 | xargs -0 sha256sum | sed 's# installers/.*/# #' > SHA256SUMS.txt
+          find installers -type f -print0 | xargs -0 gh release create "$GITHUB_REF_NAME" \
+            --draft --title "$GITHUB_REF_NAME" --generate-notes SHA256SUMS.txt

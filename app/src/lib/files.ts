@@ -30,10 +30,16 @@ export async function pickSavePath(defaultName: string): Promise<string | null> 
   return (await save({ defaultPath: defaultName, filters: [{ name: "CSV", extensions: ["csv"] }] })) ?? null;
 }
 
+export async function pickFolder(): Promise<string | null> {
+  if (!inTauri()) return null;
+  return (await open({ directory: true })) ?? null;
+}
+
 const EXPORT_FILTERS: Record<string, { name: string; extensions: string[] }> = {
   epub: { name: "EPUB", extensions: ["epub"] },
   docx: { name: "Word", extensions: ["docx"] },
   txt: { name: "نص", extensions: ["txt"] },
+  zip: { name: "ZIP", extensions: ["zip"] },
 };
 
 /** Native "save as" for an export; null if cancelled or outside the app. */

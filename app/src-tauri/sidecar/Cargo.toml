@@ -1,0 +1,15 @@
+[package]
+name = "lt-sidecar"
+version = "0.0.0"
+description = "Starts and stops the engine process (no Tauri, so it can be tested alone)"
+edition = "2024"
+publish = false
+
+[dependencies]
+serde_json = "1"
+
+# used by the tests only: an engine stand-in whose behaviour is chosen by its argument
+[[bin]]
+name = "fake-engine"
+path = "src/bin/fake_engine.rs"
+test = false

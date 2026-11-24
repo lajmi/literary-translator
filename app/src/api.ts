@@ -1,5 +1,5 @@
 /** Typed client for the engine HTTP API (see engine/src/engine/api*.py). */
-import { API_BASE } from "./config";
+import { apiBase } from "./config";
 
 export class ApiError extends Error {
   constructor(
@@ -15,8 +15,20 @@ export function isOffline(err: unknown): boolean {
   return err instanceof TypeError || (err instanceof ApiError && err.status === 0);
 }
 
+/** Engine messages a person can act on, in the language of the interface. */
+export function friendly(detail: string): string {
+  if (/Cannot reach Ollama/i.test(detail)) return "Ollama لا يعمل. شغّله ثم أعد المحاولة (النماذج والإعدادات ← النماذج).";
+  const missing = /Model '([^']+)' is not available/.exec(detail);
+  if (missing) return `النموذج ${missing[1]} غير مثبّت. نزّله من: النماذج والإعدادات ← النماذج.`;
+  if (/runs on a remote server/i.test(detail)) return "هذا النموذج يعمل على خادم بعيد، ولا يُسمح إلا بالنماذج المحلية.";
+  const busy = /^busy:/.test(detail);
+  if (busy) return "هناك ترجمة أو استيراد قيد التنفيذ؛ انتظر حتى ينتهي.";
+  if (/newer version of the app/i.test(detail)) return "هذه المكتبة كتبها إصدار أحدث من التطبيق. حدّث التطبيق لفتحها.";
+  return detail;
+}
+
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
+  const res = await fetch(`${apiBase()}${path}`, {
     method,
     headers: body === undefined ? undefined : { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -25,7 +37,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     let detail = res.statusText;
     try {
       const data = await res.json();
-      detail = typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail ?? data);
+      detail = typeof data.detail === "string" ? friendly(data.detail) : JSON.stringify(data.detail ?? data);
     } catch {
       /* not JSON */
     }
@@ -38,6 +50,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 export const get = <T>(path: string) => request<T>("GET", path);
 export const post = <T>(path: string, body?: unknown) => request<T>("POST", path, body ?? {});
 export const patch = <T>(path: string, body: unknown) => request<T>("PATCH", path, body);
+export const put = <T>(path: string, body: unknown) => request<T>("PUT", path, body);
 export const del = (path: string) => request<void>("DELETE", path);
 
 // --- types ---------------------------------------------------------------------
@@ -246,11 +259,11 @@ export async function streamNdjson(
   onEvent: (ev: ProgressEvent) => void,
   signal?: AbortSignal,
 ): Promise<void> {
-  const res = await fetch(`${API_BASE}${path}`, { method: "POST", signal });
+  const res = await fetch(`${apiBase()}${path}`, { method: "POST", signal });
   if (!res.ok || !res.body) {
     let detail = res.statusText;
     try {
-      detail = (await res.json()).detail ?? detail;
+      detail = friendly((await res.json()).detail ?? detail);
     } catch {
       /* ignore */
     }
@@ -317,7 +330,7 @@ export interface ImportEvent {
 
 /** POST JSON and read an NDJSON response line by line. */
 export async function postNdjson<E>(path: string, body: unknown, onEvent: (ev: E) => void): Promise<void> {
-  const res = await fetch(`${API_BASE}${path}`, {
+  const res = await fetch(`${apiBase()}${path}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -326,7 +339,7 @@ export async function postNdjson<E>(path: string, body: unknown, onEvent: (ev: E
     let detail = res.statusText;
     try {
       const data = await res.json();
-      detail = typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail);
+      detail = typeof data.detail === "string" ? friendly(data.detail) : JSON.stringify(data.detail);
     } catch {
       /* ignore */
     }
@@ -435,4 +448,78 @@ export interface ProjectStats {
   approved: number;
   unchanged: number;
   unchanged_share: number | null;
+}
+
+// --- packaged app (Phase 7): models, data, first run -------------------------------
+
+export type Role = "translation" | "vision" | "embedding";
+
+export interface InstalledModel {
+  name: string;
+  size: number;
+  parameter_size: string;
+  quantization: string;
+  capabilities: string[] | null; // null: unknown (older Ollama)
+  remote: boolean; // cloud model: never allowed
+  roles: Role[];
+}
+
+export interface LoadedModel {
+  name: string;
+  size: number;
+  size_vram: number;
+  gpu_percent: number;
+  cpu_percent: number;
+  context_length: number | null;
+  fits: boolean;
+}
+
+export interface OllamaStatus {
+  running: boolean;
+  version: string | null;
+  url: string;
+  binary: string | null; // installed but maybe not running
+  installed: InstalledModel[];
+  required: { model: string; roles: Role[]; installed: boolean; size: number | null }[];
+  loaded: LoadedModel[];
+}
+
+export interface Pull {
+  model: string;
+  state: "downloading" | "finishing" | "done" | "failed" | "cancelled";
+  status: string;
+  error: string | null;
+  completed: number;
+  total: number;
+  percent: number;
+}
+
+export interface Backup {
+  name: string;
+  kind: "daily" | "manual" | "before-restore" | "migration";
+  created_at: string;
+  size: number;
+}
+
+export interface DataInfo {
+  folder: string;
+  default_folder: string;
+  db_path: string;
+  size: number;
+  backups_folder: string;
+  keep_daily: number;
+  backups: Backup[];
+}
+
+export interface SetupInfo {
+  needed: boolean;
+  done: boolean;
+  projects: number;
+}
+
+export interface About {
+  version: string;
+  log_dir: string;
+  settings_path: string;
+  data_folder: string;
 }
