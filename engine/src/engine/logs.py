@@ -1,6 +1,6 @@
 """Engine log files in the platformdirs log folder (Linux
 ``~/.local/state/literary-translator/log``, Windows
-``%LOCALAPPDATA%\\literary-translator\\Logs``).
+``%LOCALAPPDATA%\\literary-translator\\Logs``), or ``LT_LOG_DIR`` (tests).
 
 Privacy: logs hold lifecycle messages and errors, never requests. Uvicorn's access
 log is off because URLs can contain search words from the manuscript.
@@ -9,6 +9,7 @@ log is off because URLs can contain search words from the manuscript.
 from __future__ import annotations
 
 import logging
+import os
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
@@ -21,7 +22,7 @@ KEEP = 5
 
 
 def log_dir() -> Path:
-    return Path(user_log_dir(APP_NAME, appauthor=False))
+    return Path(os.environ.get("LT_LOG_DIR") or user_log_dir(APP_NAME, appauthor=False))
 
 
 def setup_logging(folder: Path | None = None) -> Path:

@@ -392,11 +392,15 @@ def connect(path: Path | str) -> sqlite3.Connection:
     if path != ":memory:":
         Path(path).parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path)
-    conn.row_factory = sqlite3.Row
-    # used by the search-index triggers (migration 10)
-    conn.create_function("lt_fold_ar", 1, fold_ar, deterministic=True)
-    conn.execute("PRAGMA foreign_keys = ON")
-    migrate(conn, backup_of=None if path == ":memory:" else Path(path))
+    try:
+        conn.row_factory = sqlite3.Row
+        # used by the search-index triggers (migration 10)
+        conn.create_function("lt_fold_ar", 1, fold_ar, deterministic=True)
+        conn.execute("PRAGMA foreign_keys = ON")
+        migrate(conn, backup_of=None if path == ":memory:" else Path(path))
+    except BaseException:
+        conn.close()  # an open file is locked on Windows
+        raise
     return conn
 
 

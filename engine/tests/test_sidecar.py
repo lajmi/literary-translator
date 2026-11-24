@@ -9,6 +9,7 @@ import socket
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import httpx
 import pytest
@@ -21,9 +22,7 @@ class Sidecar:
     def __init__(self, tmp_path, *args):
         env = os.environ | {
             "LT_SETTINGS": str(tmp_path / "settings.json"),
-            # platformdirs: keep logs and data out of the real folders
-            "XDG_STATE_HOME": str(tmp_path / "state"),
-            "LOCALAPPDATA": str(tmp_path / "local"),
+            "LT_LOG_DIR": str(tmp_path / "log"),  # not the real log folder
             "LT_OLLAMA_URL": "http://127.0.0.1:9",  # nothing listens: Ollama is missing
             "PYTHONUNBUFFERED": "1",
         }
@@ -78,15 +77,14 @@ def test_handshake_free_port_and_health_without_ollama(start, tmp_path):
     s = start()
     url = s.wait_ready()
     assert s.starting["event"] == "starting" and s.starting["version"] == __version__
-    assert s.starting["pid"] == s.process.pid
+    if sys.platform != "win32":  # there, a venv's python.exe is a launcher with its own pid
+        assert s.starting["pid"] == s.process.pid
     assert s.listening["event"] == "listening" and s.listening["port"] > 1024
     health = httpx.get(f"{url}/health", timeout=20)
     assert health.status_code == 503 and health.json()["ollama"] is False
     assert (tmp_path / "lib" / "library.db").is_file()
-    from pathlib import Path
-
     log = Path(s.starting["log_dir"]) / "engine.log"
-    assert str(tmp_path) in str(log) and "starting" in log.read_text(encoding="utf-8")
+    assert log.parent == tmp_path / "log" and "starting" in log.read_text(encoding="utf-8")
 
 
 def test_engine_exits_when_the_app_closes_its_stdin(start):

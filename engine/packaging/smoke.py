@@ -34,7 +34,7 @@ def run(exe: Path, first: bool) -> float:
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         env = os.environ | {
             "LT_SETTINGS": str(Path(tmp) / "settings.json"),
-            "XDG_STATE_HOME": str(Path(tmp) / "state"),
+            "LT_LOG_DIR": str(Path(tmp) / "log"),
             "LT_OLLAMA_URL": "http://127.0.0.1:9",
         }
         started = time.perf_counter()

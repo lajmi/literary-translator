@@ -154,3 +154,29 @@ def test_mark_failed_and_recover(conn):
     db.mark_failed(conn, a.id, "boom again")
     seg = db.get_segment(conn, a.id)
     assert (seg.status, seg.machine_text, seg.error) == ("machine_draft", "أ", "boom again")
+
+
+def test_a_refused_library_is_not_left_open(tmp_path, monkeypatch):
+    """Windows keeps an open file locked, so restoring couldn't clean up after it."""
+    path = tmp_path / "newer.db"
+    raw = sqlite3.connect(path)
+    raw.execute("PRAGMA user_version = 999")
+    raw.close()
+    opened = []
+
+    class Tracked(sqlite3.Connection):
+        closed = False
+
+        def close(self):
+            self.closed = True
+            super().close()
+
+    def connect(p):
+        opened.append(sqlite3.Connection.__new__(Tracked))
+        opened[-1].__init__(p)
+        return opened[-1]
+
+    monkeypatch.setattr(db.sqlite3, "connect", connect)
+    with pytest.raises(db.DatabaseTooNewError):
+        db.connect(path)
+    assert [c.closed for c in opened] == [True]

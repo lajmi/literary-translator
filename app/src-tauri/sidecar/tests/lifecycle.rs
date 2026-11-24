@@ -108,7 +108,7 @@ fn the_real_engine() {
         .args(["serve", "--sidecar", "--port", "0"]);
     command
         .env("LT_SETTINGS", folder.join("settings.json"))
-        .env("XDG_STATE_HOME", folder.join("state"));
+        .env("LT_LOG_DIR", folder.join("log"));
     let mut engine = Engine::start(command, Duration::from_secs(60)).unwrap();
     assert!(folder.join("library.db").is_file());
     assert!(engine.stop(Duration::from_secs(10)), "should end by itself");
