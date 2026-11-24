@@ -1,3 +1,5 @@
 """literary-translator engine: offline EN→AR literary translation via a local Ollama."""
 
-__version__ = "0.1.0"
+from engine.version import app_version
+
+__version__ = app_version()

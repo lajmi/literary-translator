@@ -334,6 +334,13 @@ MIGRATIONS: list[str] = [
 ]
 
 
+MIGRATION_WAIT_MS = 60_000  # another engine may be migrating the same library
+
+
+class DatabaseTooNewError(RuntimeError):
+    """The database was written by a newer version of the app."""
+
+
 @dataclass(frozen=True)
 class Project:
     id: int
@@ -404,32 +411,59 @@ def backup(conn: sqlite3.Connection, dest: Path) -> Path:
     return dest
 
 
+def _statements(sql: str) -> Iterator[str]:
+    """The statements of a migration script (triggers contain ``;``)."""
+    pending = ""
+    for part in sql.split(";"):
+        pending += part + ";"
+        if sqlite3.complete_statement(pending):
+            yield pending
+            pending = ""
+
+
 def migrate(conn: sqlite3.Connection, backup_of: Path | None = None) -> None:
     """Apply pending migrations, each in its own transaction.
 
     With ``backup_of`` (the database file), an existing database is first copied
     to ``<name>.bak-v<old version>-<timestamp>`` next to it.
 
+    Each migration takes the write lock and checks the version again, so two
+    engines opening the same library at once don't both apply it.
+
     Foreign keys are switched off meanwhile (the SQLite-recommended way to
     rebuild a table): otherwise dropping a table would cascade-delete rows that
     reference it, e.g. revisions.
     """
     current = schema_version(conn)
-    if current >= len(MIGRATIONS):
+    if current > len(MIGRATIONS):
+        raise DatabaseTooNewError(
+            f"this library was written by a newer version of the app (schema {current}, "
+            f"this version supports up to {len(MIGRATIONS)}); update the app to open it"
+        )
+    if current == len(MIGRATIONS):
         return
     if backup_of is not None and current > 0:
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         backup(conn, backup_of.with_name(f"{backup_of.name}.bak-v{current}-{stamp}"))
     conn.execute("PRAGMA foreign_keys = OFF")
+    conn.execute(f"PRAGMA busy_timeout = {MIGRATION_WAIT_MS}")
     try:
         for version, sql in enumerate(MIGRATIONS[current:], start=current + 1):
-            with conn:
-                conn.executescript(f"BEGIN;\n{sql}\nPRAGMA user_version = {version};\nCOMMIT;")
-            broken = conn.execute("PRAGMA foreign_key_check").fetchall()
-            if broken:
-                raise sqlite3.IntegrityError(f"migration {version} broke foreign keys: {broken}")
+            conn.execute("BEGIN IMMEDIATE")
+            with conn:  # commits, or rolls the whole migration back
+                if schema_version(conn) >= version:
+                    continue  # another engine did it while we waited
+                for statement in _statements(sql):
+                    conn.execute(statement)
+                conn.execute(f"PRAGMA user_version = {version}")
+                broken = conn.execute("PRAGMA foreign_key_check").fetchall()
+                if broken:
+                    raise sqlite3.IntegrityError(
+                        f"migration {version} broke foreign keys: {broken}"
+                    )
     finally:
         conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA busy_timeout = 5000")
 
 
 # --- projects ---------------------------------------------------------------

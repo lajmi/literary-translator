@@ -19,13 +19,17 @@ Keys / environment variables:
     context_budget LT_CONTEXT_BUDGET max tokens of novel memory per request (default 800)
     embed_model   LT_EMBED_MODEL   embedding model for examples, run on the CPU (default bge-m3)
     example_threshold LT_EXAMPLE_THRESHOLD  min. cosine similarity of an example (default 0.75)
+    setup_done    (file only)      the first-run wizard was completed or skipped
+
+The app changes settings through ``save_settings`` (the file) and ``LiveSettings``
+(the running engine), so a new default model needs no restart.
 """
 
 from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import Any
 
@@ -49,6 +53,7 @@ _FILE_KEYS: dict[str, type] = {
     "context_budget": int,
     "embed_model": str,
     "example_threshold": float,
+    "setup_done": bool,
 }
 _ENV_KEYS = {
     "model": "LT_MODEL",
@@ -96,7 +101,7 @@ def _read_file(path: Path) -> dict[str, Any]:
         expected = _FILE_KEYS[key]
         if expected is float and isinstance(value, int):
             value = float(value)
-        if not isinstance(value, expected) or isinstance(value, bool):
+        if not isinstance(value, expected) or (isinstance(value, bool) and expected is not bool):
             raise SettingsError(f"{path}: {key!r} must be a {expected.__name__}")
     return data
 
@@ -117,6 +122,7 @@ class Settings:
     context_budget: int = DEFAULT_CONTEXT_BUDGET
     embed_model: str = DEFAULT_EMBED_MODEL
     example_threshold: float = DEFAULT_EXAMPLE_THRESHOLD
+    setup_done: bool = False
 
     @property
     def resolved_db_path(self) -> Path:
@@ -129,7 +135,7 @@ class Settings:
         for key, var in _ENV_KEYS.items():
             if os.environ.get(var):
                 values[key] = os.environ[var]
-        settings = cls()
+        settings = cls(setup_done=bool(values.get("setup_done", False)))
         if "model" in values:
             settings = replace(settings, model=str(values["model"]))
         if "vision_model" in values:
@@ -165,3 +171,38 @@ class Settings:
         if "db_path" in values:
             settings = replace(settings, db_path=Path(values["db_path"]))
         return settings
+
+
+def save_settings(changes: dict[str, Any], path: Path | None = None) -> Path:
+    """Merge ``changes`` into the settings file (written atomically; None removes a
+    key). The result is validated first, so a bad value never reaches the file."""
+    path = path or settings_path()
+    data = {**_read_file(path), **changes}
+    data = {k: v for k, v in data.items() if v is not None}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    try:
+        _read_file(tmp)
+    except SettingsError:
+        tmp.unlink()
+        raise
+    os.replace(tmp, path)
+    return path
+
+
+class LiveSettings:
+    """The running engine's settings: reads like ``Settings`` and can be changed
+    while it runs (default models, data folder)."""
+
+    def __init__(self, current: Settings) -> None:
+        self.current = current
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.current, name)
+
+    def update(self, **changes: Any) -> None:
+        unknown = set(changes) - {f.name for f in fields(Settings)}
+        if unknown:
+            raise SettingsError(f"unknown setting(s) {sorted(unknown)}")
+        self.current = replace(self.current, **changes)

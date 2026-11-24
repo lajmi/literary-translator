@@ -37,6 +37,24 @@ class ModelNotFoundError(OllamaError):
     """The requested model has not been pulled."""
 
 
+class RemoteModelError(OllamaError):
+    """The model runs on a remote server (an Ollama cloud model)."""
+
+
+def is_remote_model(name: str, tag: dict[str, Any] | None = None) -> bool:
+    """Ollama cloud models ("…:cloud", "…:120b-cloud") are listed like local ones but
+    run elsewhere; ``tag`` is the model's /api/tags entry, if known."""
+    _, _, version = name.partition(":")
+    return version.lower().endswith("cloud") or bool(tag and tag.get("remote_host"))
+
+
+def _remote_model(name: str) -> RemoteModelError:
+    return RemoteModelError(
+        f"Refusing model {name!r}: it runs on a remote server, and manuscript text must "
+        "never leave this computer. Choose a local model."
+    )
+
+
 @dataclass
 class ChatChunk:
     """One streamed piece of the reply. The final chunk has ``done=True`` and stats."""
@@ -104,22 +122,28 @@ class OllamaClient:
             f"Model {self.model!r} is not available in Ollama. Run: ollama pull {self.model}"
         )
 
-    async def list_models(self) -> list[str]:
-        """Names of locally pulled models (GET /api/tags)."""
+    async def list_tags(self) -> list[dict[str, Any]]:
+        """Pulled models with their details (GET /api/tags)."""
         try:
             async with self._client() as client:
                 resp = await client.get("/api/tags")
                 resp.raise_for_status()
         except httpx.TransportError as exc:
             raise self._not_running(exc) from exc
-        return [m["name"] for m in resp.json().get("models", [])]
+        return resp.json().get("models", [])
+
+    async def list_models(self) -> list[str]:
+        """Names of locally pulled models."""
+        return [m["name"] for m in await self.list_tags()]
 
     async def check(self) -> None:
-        """Raise if Ollama is down or the configured model is not pulled."""
-        names = await self.list_models()
-        wanted = {self.model, f"{self.model}:latest"}
-        if not wanted.intersection(names):
+        """Raise if Ollama is down, or the model is not pulled or not local."""
+        tags = {m["name"]: m for m in await self.list_tags()}
+        tag = tags.get(self.model) or tags.get(f"{self.model}:latest")
+        if tag is None:
             raise self._model_missing()
+        if is_remote_model(tag["name"], tag):
+            raise _remote_model(self.model)
 
     def _payload(
         self, messages: list[Message], stream: bool, fmt: str | None = None
@@ -143,6 +167,8 @@ class OllamaClient:
     ) -> AsyncIterator[ChatChunk]:
         """Stream the assistant reply chunk by chunk (Ollama NDJSON stream).
         ``fmt="json"`` makes Ollama constrain the reply to valid JSON."""
+        if is_remote_model(self.model):
+            raise _remote_model(self.model)
         try:
             async with (
                 self._client() as client,
@@ -176,6 +202,8 @@ class OllamaClient:
         """Embedding vectors for ``texts`` (POST /api/embed), in order. With ``cpu``
         the model runs without the GPU (``num_gpu`` 0) so it never evicts the
         translation model from VRAM."""
+        if is_remote_model(self.model):
+            raise _remote_model(self.model)
         payload: dict[str, Any] = {"model": self.model, "input": texts, "truncate": True}
         if cpu:
             payload["options"] = {"num_gpu": 0}

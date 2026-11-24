@@ -34,8 +34,9 @@ from pydantic import BaseModel, Field
 
 from engine import db, pipeline
 from engine.api_learning import Learner, run_soon
-from engine.config import Settings
+from engine.config import LiveSettings
 from engine.importing import images_dir
+from engine.jobs import Jobs
 from engine.memory import store
 from engine.memory.context import find_matches, load_memory
 from engine.memory.examples import make_finder
@@ -97,8 +98,9 @@ def register_segment_routes(
     app: FastAPI,
     open_db: Callable[[], AbstractContextManager],
     ollama: Callable[[], OllamaClient],
-    settings: Settings,
+    settings: LiveSettings,
     learner: Learner,
+    jobs: Jobs,
 ) -> None:
     def segment_or_404(conn, segment_id: int) -> db.Segment:
         seg = db.get_segment(conn, segment_id)
@@ -195,6 +197,10 @@ def register_segment_routes(
     async def retranslate_segment(segment_id: int) -> SegmentOut:
         """Re-translate one segment with the novel memory; replaces the displayed text
         (the previous text stays in the revisions)."""
+        with jobs.job("translation"):
+            return await _retranslate(segment_id)
+
+    async def _retranslate(segment_id: int) -> SegmentOut:
         client = ollama()
         with open_db() as conn:
             seg = segment_or_404(conn, segment_id)

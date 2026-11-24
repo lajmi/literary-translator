@@ -15,7 +15,7 @@ from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
-from engine import cli_learning, compare, db, importing, ocr, pipeline
+from engine import __version__, cli_learning, compare, db, importing, ocr, pipeline
 from engine.api import purge_trash
 from engine.cli_export import add_export_parsers
 from engine.cli_learning import add_learning_parsers
@@ -25,15 +25,18 @@ from engine.memory import csvio, extract, learning, store
 from engine.memory.context import build_context, load_memory
 from engine.memory.examples import make_finder
 from engine.memory.postchapter import after_chapter
+from engine.memory.seeds import load_seeds
 from engine.memory.summary import SummaryError, summarize_chapter
 from engine.translator.ollama_client import OllamaClient, OllamaError
 from engine.translator.segmenter import DEFAULT_MAX_PARAGRAPHS, Segment
+from engine.version import seeds_dir
 
 
 def _settings(args: argparse.Namespace) -> Settings:
     """Settings file + environment, overridden by command-line flags."""
     s = Settings.load()
-    return Settings(
+    return replace(
+        s,
         ollama_url=args.ollama_url or s.ollama_url,
         model=args.model or s.model,
         num_ctx=getattr(args, "num_ctx", None) or s.num_ctx,
@@ -578,32 +581,27 @@ def _add_memory_parsers(sub) -> None:
         kp.set_defaults(func=cmd_memory, kind=kind)
 
 
-SEED_DIR = Path(__file__).resolve().parents[2] / "seeds"  # engine/seeds in a checkout
-SEED_FILES = {"style": "style_rules.csv", "phrasebook": "phrasebook.csv"}
-
-
 def cmd_seed(args: argparse.Namespace, settings: Settings) -> int:
     """Load global style rules and phrasebook from the seeds directory."""
-    seed_dir = Path(args.dir) if args.dir else SEED_DIR
+    folder = Path(args.dir) if args.dir else seeds_dir()
     with closing(db.connect(settings.resolved_db_path)) as conn:
-        for kind, name in SEED_FILES.items():
-            path = seed_dir / name
-            if not path.is_file():
-                print(f"{kind}: {path} not found, skipped", file=sys.stderr)
-                continue
-            existing = store.list_entries(conn, kind, None)
-            if existing and not args.force:
-                print(
-                    f"{kind}: {len(existing)} global entries already present, skipped "
-                    "(use --force to import anyway)",
-                    file=sys.stderr,
-                )
-                continue
-            try:
-                r = csvio.import_csv(conn, kind, None, path)
-            except csvio.CsvImportError as exc:
-                return _die(f"{path}: nothing imported:\n  " + "\n  ".join(exc.errors))
-            print(f"{kind}: {r.added} added, {r.updated} updated from {path.name}")
+        try:
+            results = load_seeds(conn, folder, args.force)
+        except csvio.CsvImportError as exc:
+            return _die(f"{folder}: import stopped:\n  " + "\n  ".join(exc.errors))
+    for r in results:
+        if r.missing:
+            print(f"{r.kind}: {r.path} not found, skipped", file=sys.stderr)
+        elif r.result is None:
+            print(
+                f"{r.kind}: {r.existing} global entries already present, skipped "
+                "(use --force to import anyway)",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                f"{r.kind}: {r.result.added} added, {r.result.updated} updated from {r.path.name}"
+            )
     return 0
 
 
@@ -831,17 +829,14 @@ def cmd_settings(args: argparse.Namespace, settings: Settings) -> int:
 
 
 def cmd_serve(args: argparse.Namespace, settings: Settings) -> int:
-    import uvicorn
+    from engine.serve import serve
 
-    from engine.api import create_app
-
-    # Localhost only: the engine is a private backend for the desktop app.
-    uvicorn.run(create_app(settings), host="127.0.0.1", port=args.port)
-    return 0
+    return serve(settings, args.port, sidecar=args.sidecar)
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="engine", description=__doc__)
+    parser.add_argument("--version", action="version", version=f"engine {__version__}")
     parser.add_argument("--db", help="SQLite file (default: per-user data dir, or $LT_DB_PATH)")
     parser.add_argument("--model", help="Ollama model (default: settings file, else gemma3:12b)")
     parser.add_argument("--ollama-url", help="Ollama URL (default: http://localhost:11434)")
@@ -1009,7 +1004,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_settings)
 
     p = sub.add_parser("serve", help="run the HTTP API on 127.0.0.1")
-    p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--port", type=int, default=8765, help="0: any free port (default 8765)")
+    p.add_argument(
+        "--sidecar",
+        action="store_true",
+        help="run for the desktop app: handshake on stdout, exit when stdin closes",
+    )
     p.set_defaults(func=cmd_serve)
     return parser
 

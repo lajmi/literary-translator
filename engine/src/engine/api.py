@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import json
+import logging
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, closing, contextmanager
 from pathlib import Path
@@ -16,24 +18,31 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from engine import db, importing, ocr, pipeline
+from engine import __version__, backup, db, importing, ocr, pipeline
 from engine.api_export import register_export_routes
 from engine.api_learning import Learner, register_learning_routes
 from engine.api_memory import register_memory_routes
 from engine.api_segments import SegmentOut, images_dir, register_segment_routes, segment_out
-from engine.config import Settings
+from engine.api_system import register_system_routes
+from engine.config import LiveSettings, Settings
 from engine.fileio import ImageError, UnsupportedFileError
 from engine.importing import ImportItem
+from engine.jobs import Jobs
+from engine.local_only import LocalOnly
 from engine.memory.examples import make_finder
 from engine.memory.postchapter import after_chapter
+from engine.ollama_admin import PullManager
 from engine.translator.ollama_client import (
     ModelNotFoundError,
     OllamaClient,
     OllamaError,
     OllamaNotRunningError,
+    RemoteModelError,
 )
 from engine.translator.segmenter import segments_from_sections
 
+BACKUP_CHECK_SECONDS = 3600
+log = logging.getLogger(__name__)
 # The desktop app's webview origins (dev server, Tauri on Linux/macOS, Tauri on Windows).
 TAURI_ORIGINS = ["http://localhost:1420", "tauri://localhost", "http://tauri.localhost"]
 
@@ -112,20 +121,36 @@ def create_app(
     settings: Settings | None = None, transport: httpx.AsyncBaseTransport | None = None
 ) -> FastAPI:
     """Build the app. ``transport`` lets tests mock Ollama."""
-    settings = settings or Settings.load()
+    settings = LiveSettings(settings or Settings.load())
+    jobs = Jobs()
+
+    async def daily_backups() -> None:
+        """Today's backup now, then whenever a new day starts while the app is open."""
+        while True:
+            try:
+                await asyncio.to_thread(backup.daily, settings.resolved_db_path)
+            except Exception:  # a full disk must not stop the app
+                log.exception("daily backup failed")
+            await asyncio.sleep(BACKUP_CHECK_SECONDS)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         purge_trash(settings)  # chapters deleted more than 30 days ago leave the trash
+        task = asyncio.create_task(daily_backups())
         yield
+        task.cancel()
+        await pulls.close()
 
-    app = FastAPI(title="literary-translator engine", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="literary-translator engine", version=__version__, lifespan=lifespan)
+
     app.add_middleware(
         CORSMiddleware,
         allow_origins=TAURI_ORIGINS,
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    app.state.jobs = jobs
+    app.add_middleware(LocalOnly, origins=TAURI_ORIGINS)  # outermost
 
     @app.get("/", include_in_schema=False)
     def root() -> RedirectResponse:
@@ -145,7 +170,11 @@ def create_app(
         )
 
     @app.get("/health")
-    async def health() -> JSONResponse:
+    async def health(engine_only: bool = False) -> JSONResponse:
+        """Ollama and the translation model. ``engine_only`` just tells that the engine
+        itself answers (the app's startup check; works without Ollama)."""
+        if engine_only:
+            return JSONResponse({"status": "ok", "version": __version__})
         body = {"status": "ok", "ollama": True, "model": settings.model, "model_available": True}
         try:
             await ollama().check()
@@ -156,7 +185,7 @@ def create_app(
                 "model_available": False,
                 "detail": str(exc),
             }
-        except ModelNotFoundError as exc:
+        except (ModelNotFoundError, RemoteModelError) as exc:
             body |= {"status": "error", "model_available": False, "detail": str(exc)}
         return JSONResponse(body, status_code=200 if body["status"] == "ok" else 503)
 
@@ -185,6 +214,10 @@ def create_app(
 
     async def import_single(project_id: int, title: str | None, item: ImportItem) -> ChapterOut:
         """One file -> one chapter (pages and source type recorded)."""
+        with jobs.job("import"):
+            return await _import_single(project_id, title, item)
+
+    async def _import_single(project_id: int, title: str | None, item: ImportItem) -> ChapterOut:
         try:
             importing.check_items([item])
             with open_db() as conn:
@@ -267,7 +300,7 @@ def create_app(
                 raise HTTPException(503, str(exc)) from exc
 
         async def events() -> AsyncIterator[str]:
-            with open_db() as conn:
+            with jobs.job("import"), open_db() as conn:
                 try:
                     async for ev in importing.import_files(
                         conn, project_id, items, data.mode, client, images_dir(settings), data.title
@@ -313,7 +346,7 @@ def create_app(
             raise HTTPException(503, str(exc)) from exc
 
         async def events() -> AsyncIterator[str]:
-            with open_db() as conn:
+            with jobs.job("translation"), open_db() as conn:
                 try:
                     chapter = db.get_chapter(conn, chapter_id)
                     finder = make_finder(conn, settings, chapter.project_id, transport=transport)
@@ -349,9 +382,11 @@ def create_app(
 
         return StreamingResponse(events(), media_type="application/x-ndjson")
 
+    pulls = PullManager(ollama)
     learner = Learner(open_db, settings, transport)
     register_memory_routes(app, open_db, ollama, settings)
-    register_segment_routes(app, open_db, ollama, settings, learner)
+    register_segment_routes(app, open_db, ollama, settings, learner, jobs)
     register_learning_routes(app, open_db, settings, learner)
     register_export_routes(app, open_db)
+    register_system_routes(app, settings, ollama, pulls, jobs)
     return app
