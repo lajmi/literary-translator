@@ -494,6 +494,17 @@ export interface Pull {
   percent: number;
 }
 
+/** Installing Ollama itself from the wizard (Windows only). */
+export interface OllamaInstall {
+  supported: boolean;
+  state: "idle" | "downloading" | "verifying" | "installing" | "starting" | "done" | "failed" | "cancelled";
+  version: string | null;
+  completed: number;
+  total: number;
+  percent: number;
+  error: string | null;
+}
+
 export interface Backup {
   name: string;
   kind: "daily" | "manual" | "before-restore" | "migration";

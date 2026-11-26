@@ -16,6 +16,12 @@ Download the installer for your system from the Releases page.
 The first start opens a short wizard: data folder → Ollama → models (about 9 GB, once) →
 your first novel → its first chapter.
 
+On Windows, if Ollama is missing, the wizard offers to install it (about 2 GB): it
+downloads Ollama's official installer from Ollama's GitHub releases, checks its checksum
+and its signature ("Ollama Inc."), and runs it. No administrator rights are needed, and
+nothing from your novels is sent. On Linux, install Ollama from ollama.com (it needs
+`sudo`), then click "check again".
+
 **Recommended:** 16 GB of memory for the best model, 8 GB for the lighter one (`gemma3:4b`).
 A graphics card makes translation much faster.
 

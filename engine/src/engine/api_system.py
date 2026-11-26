@@ -6,6 +6,8 @@ models, settings, backups, data folder, first run, about.
     GET    /ollama/pulls                progress of the downloads
     DELETE /ollama/pulls?model=         cancel, or clear a finished one
     DELETE /ollama/models?model=        delete an installed model
+    GET    /ollama/install              installing Ollama itself (Windows): progress
+    POST   /ollama/install              start (or resume) it; DELETE: cancel or clear
     PATCH  /settings                    {"model"?, "vision_model"?, "embed_model"?}
     GET    /data                        folder, sizes, backups
     POST   /backups                     back up now
@@ -23,6 +25,7 @@ from contextlib import closing
 from dataclasses import asdict
 from pathlib import Path
 
+import httpx
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
@@ -33,6 +36,7 @@ from engine.logs import log_dir
 from engine.memory.csvio import CsvImportError
 from engine.memory.seeds import load_seeds
 from engine.ollama_admin import PullManager
+from engine.ollama_install import OllamaInstaller, supported
 from engine.translator.ollama_client import OllamaClient, OllamaError, is_remote_model
 from engine.version import seeds_dir
 
@@ -74,6 +78,7 @@ def register_system_routes(
     ollama: Callable[[], OllamaClient],
     pulls: PullManager,
     jobs: Jobs,
+    installer: OllamaInstaller,
 ) -> None:
     def idle_or_409() -> None:
         if jobs.running:
@@ -112,6 +117,28 @@ def register_system_routes(
             raise HTTPException(404, str(exc.args[0])) from exc
         except OllamaError as exc:
             raise HTTPException(503, str(exc)) from exc
+
+    @app.get("/ollama/install")
+    async def install_status() -> dict:
+        return installer.progress.to_dict()
+
+    @app.post("/ollama/install", status_code=202)
+    async def install_ollama() -> dict:
+        if not supported():
+            raise HTTPException(422, "installing Ollama from the app is only available on Windows")
+        if not installer.progress.active:
+            try:
+                await ollama().list_tags()
+            except (OllamaError, httpx.HTTPError):
+                pass
+            else:
+                raise HTTPException(409, "Ollama is already installed and running")
+        return installer.start().to_dict()
+
+    @app.delete("/ollama/install", status_code=204)
+    async def cancel_install() -> None:
+        if not await installer.cancel():
+            raise HTTPException(409, "Ollama's installer is running and can't be stopped")
 
     @app.patch("/settings")
     async def change_settings(data: SettingsIn) -> dict:

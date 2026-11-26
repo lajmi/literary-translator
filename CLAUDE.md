@@ -46,6 +46,7 @@ app/  (Tauri 2 + React + TS)  ──HTTP 127.0.0.1:<port>─▶  engine/ (Python
 | `search.py` | Phase 6: FTS5 search, Arabic folding (`fold_ar`, registered in SQLite as `lt_fold_ar`), highlight ranges |
 | `serve.py`, `logs.py`, `local_only.py`, `version.py`, `jobs.py` | Phase 7: sidecar mode, log files, refusing other sites, the version, busy state |
 | `ollama_admin.py`, `backup.py`, `api_system.py`, `memory/seeds.py` | Phase 7: model manager, backups/restore/export, their endpoints, seeds |
+| `ollama_install.py` | Windows: download, verify and run Ollama's official installer from the wizard (the only non-local request; see Rules) |
 | `api_export.py`, `cli_export.py` | Phase 6: export / export preview / search endpoints; `export`, `search` commands |
 
 Segment kinds: `heading`, `dialogue`, `narration`.
@@ -233,6 +234,14 @@ The revisions table is the source of truth; migration 8 adds `segment_embeddings
 - **Logs:** platformdirs log folder, `engine.log`, rotating. No access log: URLs contain
   search words from the manuscript. Never log text.
 - **Requests** with a foreign `Origin` or `Host` get 403 (`LocalOnly`).
+- **Installing Ollama** (Windows only, `GET|POST|DELETE /ollama/install`): only when the
+  user clicks "ثبّت Ollama تلقائيًا". `releases/latest` redirect → tag → that release's
+  `sha256sum.txt` → `OllamaSetup.exe` (≈2 GB) into the platformdirs cache folder, resumed with
+  HTTP Range. Run only if the sha256 matches **and** `Get-AuthenticodeSignature` says
+  `Valid` with signer "Ollama Inc." (path passed in an env var, never in the PowerShell code);
+  otherwise the file is deleted. Then `/SILENT` (Ollama installs per user and starts
+  itself), streams set to DEVNULL so Ollama never holds the app↔engine pipes, wait ≤90 s for
+  Ollama to answer, delete the file. Linux keeps the manual instructions (needs `sudo`).
 - **Models:** `/ollama` (installed, required, loaded with GPU split), background downloads
   (`PullManager`), `PATCH /settings` applies live (`LiveSettings`) and is saved. **Ollama
   cloud models are refused everywhere** (`is_remote_model`): they look local but send the
@@ -450,7 +459,8 @@ CI (`.github/workflows/ci.yml`) runs engine lint and tests and the sidecar crate
   are LF (`.gitattributes`).
 - **Privacy:** never send manuscript text anywhere except the local Ollama endpoint.
   `OllamaClient` enforces localhost, and the API binds to 127.0.0.1 only. Never add telemetry
-  or remote calls.
+  or remote calls. The one exception is `ollama_install.py`: GET requests to Ollama's GitHub
+  releases, only after the user clicks the install button, sending nothing.
 - Keep modules small, typed and documented. Avoid premature abstractions.
 - **Dependencies:** ask before adding any. The current set is fastapi, uvicorn, httpx, pydantic,
   python-docx and platformdirs, plus pytest and ruff for dev and pyinstaller (group `package`).

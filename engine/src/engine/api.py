@@ -32,6 +32,7 @@ from engine.local_only import LocalOnly
 from engine.memory.examples import make_finder
 from engine.memory.postchapter import after_chapter
 from engine.ollama_admin import PullManager
+from engine.ollama_install import OllamaInstaller
 from engine.translator.ollama_client import (
     ModelNotFoundError,
     OllamaClient,
@@ -118,9 +119,12 @@ def purge_trash(settings: Settings, days: int = db.TRASH_DAYS) -> int:
 
 
 def create_app(
-    settings: Settings | None = None, transport: httpx.AsyncBaseTransport | None = None
+    settings: Settings | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
+    installer: OllamaInstaller | None = None,
 ) -> FastAPI:
-    """Build the app. ``transport`` lets tests mock Ollama."""
+    """Build the app. ``transport`` lets tests mock Ollama, ``installer`` the
+    download of Ollama itself."""
     settings = LiveSettings(settings or Settings.load())
     jobs = Jobs()
 
@@ -140,6 +144,7 @@ def create_app(
         yield
         task.cancel()
         await pulls.close()
+        await ollama_installer.close()
 
     app = FastAPI(title="literary-translator engine", version=__version__, lifespan=lifespan)
 
@@ -383,10 +388,19 @@ def create_app(
         return StreamingResponse(events(), media_type="application/x-ndjson")
 
     pulls = PullManager(ollama)
+
+    async def ollama_running() -> bool:
+        try:
+            await ollama().list_tags()
+        except (OllamaError, httpx.HTTPError):
+            return False
+        return True
+
+    ollama_installer = installer or OllamaInstaller(ollama_running)
     learner = Learner(open_db, settings, transport)
     register_memory_routes(app, open_db, ollama, settings)
     register_segment_routes(app, open_db, ollama, settings, learner, jobs)
     register_learning_routes(app, open_db, settings, learner)
     register_export_routes(app, open_db)
-    register_system_routes(app, settings, ollama, pulls, jobs)
+    register_system_routes(app, settings, ollama, pulls, jobs, ollama_installer)
     return app
