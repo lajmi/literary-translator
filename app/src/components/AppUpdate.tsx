@@ -24,6 +24,18 @@ type Phase =
   | { kind: "installing" }
   | { kind: "error"; message: string };
 
+/** The updater's English errors, in words the user can act on. */
+function checkError(raw: string): string {
+  if (/valid release JSON|404/i.test(raw)) {
+    // no published release with latest.json yet (or the release has no updater files)
+    return "لا يوجد إصدار منشور يدعم التحديث التلقائي بعد. ستظهر التحديثات هنا بعد نشر الإصدار القادم.";
+  }
+  if (/dns|connect|network|timed? ?out|offline/i.test(raw)) {
+    return "تعذّر الاتصال بالإنترنت. تحقّق من الاتصال ثم حاول مجدداً.";
+  }
+  return `تعذّر التحقق من التحديثات: ${raw}`;
+}
+
 const MB = (n: number) => (n / 1_048_576).toFixed(1);
 
 /** null: this install can update itself; "deb" / "dev": it can't (see update.rs). */
@@ -48,7 +60,7 @@ export default function AppUpdate({ current }: { current?: string }) {
       const update = await check({ timeout: 30_000 });
       setPhase(update ? { kind: "available", update } : { kind: "latest" });
     } catch (err) {
-      setPhase({ kind: "error", message: String(err) });
+      setPhase({ kind: "error", message: checkError(String(err)) });
     }
   };
 
