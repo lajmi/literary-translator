@@ -3,6 +3,7 @@ import { useEffect, useRef } from "react";
 import { useNavigate } from "react-router";
 import { del, get, post, type TranslationJob } from "../api";
 import { useToast } from "../components/Toast";
+import { tr } from "../i18n";
 
 export const isActive = (j?: TranslationJob | null) => !!j && (j.state === "queued" || j.state === "running");
 
@@ -55,10 +56,13 @@ export function useTranslationWatcher() {
         qc.invalidateQueries({ queryKey: ["revisions"] });
         if (j.state === "done")
           toast({
-            message: `اكتملت ترجمة «${j.chapter_title}»${j.failed ? ` (تعذّر ${j.failed} مقطع)` : ""}`,
-            action: { label: "فتح", run: () => navigate(`/editor/${j.project_id}/${j.chapter_id}`) },
+            message: tr(
+              `اكتملت ترجمة «${j.chapter_title}»${j.failed ? ` (تعذّر ${j.failed} مقطع)` : ""}`,
+              `“${j.chapter_title}” is translated${j.failed ? ` (${j.failed} failed)` : ""}`,
+            ),
+            action: { label: tr("فتح", "Open"), run: () => navigate(`/editor/${j.project_id}/${j.chapter_id}`) },
           });
-        else if (j.state === "failed") toast({ message: `توقّفت ترجمة «${j.chapter_title}»: ${j.error ?? ""}` });
+        else if (j.state === "failed") toast({ message: tr(`توقّفت ترجمة «${j.chapter_title}»: ${j.error ?? ""}`, `Translation of “${j.chapter_title}” stopped: ${j.error ?? ""}`) });
       }
       seen.current.set(j.chapter_id, { state: j.state, done: j.done + j.failed });
     }
@@ -70,9 +74,9 @@ export function TranslationPill({ job, children }: { job?: TranslationJob; child
   if (!isActive(job)) return <>{children}</>;
   const queued = job!.state === "queued";
   return (
-    <span className={`pill translating ${queued ? "queued" : ""}`} title={queued ? "ينتظر انتهاء فصل آخر" : "يُترجم الآن"}>
+    <span className={`pill translating ${queued ? "queued" : ""}`} title={queued ? tr("ينتظر انتهاء فصل آخر", "Waiting for another chapter") : tr("يُترجم الآن", "Translating now")}>
       <span className="spinner" aria-hidden />
-      {queued ? "في الانتظار" : `يُترجم ${job!.done + job!.failed}/${job!.total}`}
+      {queued ? tr("في الانتظار", "Queued") : `${tr("يُترجم", "Translating")} ${job!.done + job!.failed}/${job!.total}`}
     </span>
   );
 }

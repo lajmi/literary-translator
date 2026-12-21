@@ -9,6 +9,7 @@ import "@fontsource/ibm-plex-sans-arabic/700.css";
 import "@fontsource/source-serif-4/400.css";
 import "@fontsource/source-serif-4/600.css";
 import "./styles.css";
+import "./i18n"; // sets the page language and direction before anything renders
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React from "react";
@@ -17,6 +18,7 @@ import { createHashRouter, RouterProvider } from "react-router";
 import Boot from "./components/Boot";
 import Layout from "./components/Layout";
 import { ToastProvider } from "./components/Toast";
+import { LanguageRoot } from "./i18n";
 import AlignPage from "./pages/AlignPage";
 import EditorPage, { EditorIndex } from "./pages/EditorPage";
 import MemoryPage, { MemoryIndex } from "./pages/MemoryPage";
@@ -54,7 +56,9 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
     <QueryClientProvider client={queryClient}>
       <ToastProvider>
         <Boot>
-          <RouterProvider router={router} />
+          <LanguageRoot>
+            <RouterProvider router={router} />
+          </LanguageRoot>
         </Boot>
       </ToastProvider>
     </QueryClientProvider>

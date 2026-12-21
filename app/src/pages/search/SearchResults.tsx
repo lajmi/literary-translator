@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import { get, type Range, type SearchHit, type SearchResults } from "../../api";
+import { tr } from "../../i18n";
 
 export const MIN_QUERY = 2;
 
@@ -68,10 +69,10 @@ function HitRow({ hit, lang, compact, onOpen }: { hit: SearchHit; lang: "en" | "
   return (
     <button className="search-hit" onClick={onOpen}>
       <span className="search-where">
-        الفصل {hit.chapter_number} · المقطع {hit.position + 1}
+        {tr("الفصل", "Chapter")} {hit.chapter_number} · {tr("المقطع", "Section")} {hit.position + 1}
       </span>
       {lang === "ar" || !compact ? (
-        <span className="search-ar">{ar.text ? <Marked {...ar} /> : <span className="muted">لم يُترجم بعد</span>}</span>
+        <span className="search-ar">{ar.text ? <Marked {...ar} /> : <span className="muted">{tr("لم يُترجم بعد", "Not translated yet")}</span>}</span>
       ) : null}
       {lang === "en" || !compact ? (
         <span className="search-en ltr en">
@@ -105,9 +106,11 @@ export default function SearchResultsList({
           ? "…"
           : data
             ? data.total === 0
-              ? "لا نتائج."
-              : `${data.total} نتيجة في ${data.lang === "en" ? "النص الإنجليزي" : "الترجمة العربية"}` +
-                (data.hits.length < data.total ? ` (أول ${data.hits.length})` : "")
+              ? tr("لا نتائج.", "No results.")
+              : tr(
+                  `${data.total} نتيجة في ${data.lang === "en" ? "النص الإنجليزي" : "الترجمة العربية"}`,
+                  `${data.total} ${data.total === 1 ? "result" : "results"} in the ${data.lang === "en" ? "English text" : "Arabic translation"}`,
+                ) + (data.hits.length < data.total ? tr(` (أول ${data.hits.length})`, ` (first ${data.hits.length})`) : "")
             : ""}
       </div>
       {results.error && <div className="error-box">{results.error.message}</div>}

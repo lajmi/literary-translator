@@ -2,12 +2,14 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { del, get, patch, post, type EngineSettings, type InstalledModel, type OllamaStatus, type Pull, type Role } from "../api";
 import { bytes } from "../lib/format";
+import { tr } from "../i18n";
 
-export const ROLE: Record<Role, string> = {
-  translation: "الترجمة",
-  vision: "قراءة الصور",
-  embedding: "الأمثلة",
-};
+const roleLabel = (role: Role): string =>
+  ({
+    translation: tr("الترجمة", "Translation"),
+    vision: tr("قراءة الصور", "Reading images"),
+    embedding: tr("الأمثلة", "Examples"),
+  })[role];
 
 const ACTIVE = new Set<Pull["state"]>(["downloading", "finishing"]);
 const sameModel = (a: string, b: string) => {
@@ -50,9 +52,11 @@ function PullBar({ pull, onCancel, onRetry }: { pull: Pull; onCancel: () => void
     return (
       <div className="pull">
         <span className="pull-text" style={{ color: pull.error ? "var(--red)" : undefined }}>
-          {pull.error ? `تعذّر التنزيل: ${pull.error}` : "أُوقف التنزيل؛ يُستأنف من حيث توقف."}
+          {pull.error
+            ? tr(`تعذّر التنزيل: ${pull.error}`, `Download failed: ${pull.error}`)
+            : tr("أُوقف التنزيل؛ يُستأنف من حيث توقف.", "Download paused; it resumes where it stopped.")}
         </span>
-        <button className="btn small" onClick={onRetry}>متابعة التنزيل</button>
+        <button className="btn small" onClick={onRetry}>{tr("متابعة التنزيل", "Resume download")}</button>
       </div>
     );
   if (!ACTIVE.has(pull.state)) return null;
@@ -62,11 +66,11 @@ function PullBar({ pull, onCancel, onRetry }: { pull: Pull; onCancel: () => void
         <div style={{ width: `${pull.percent}%` }} />
       </div>
       <span className="pull-text">
-        {pull.state === "finishing" ? "يتحقّق من الملف…" : pull.total ? (
+        {pull.state === "finishing" ? tr("يتحقّق من الملف…", "Checking the file…") : pull.total ? (
           <bdi className="ltr">{pull.percent.toFixed(0)}% · {bytes(pull.completed)} / {bytes(pull.total)}</bdi>
-        ) : "يبدأ التنزيل…"}
+        ) : tr("يبدأ التنزيل…", "Starting the download…")}
       </span>
-      <button className="btn small" onClick={onCancel}>إيقاف</button>
+      <button className="btn small" onClick={onCancel}>{tr("إيقاف", "Stop")}</button>
     </div>
   );
 }
@@ -85,17 +89,17 @@ export function RequiredModels({ status, pulls }: { status: OllamaStatus; pulls:
               <div>
                 <bdi className="ltr model-name">{r.model}</bdi>{" "}
                 {r.roles.map((role) => (
-                  <span className="pill" key={role}>{ROLE[role]}</span>
+                  <span className="pill" key={role}>{roleLabel(role)}</span>
                 ))}
               </div>
               <span className="muted" style={{ fontSize: 12.5 }}>{r.size ? <bdi className="ltr">{bytes(r.size)}</bdi> : null}</span>
             </div>
             {r.installed ? (
-              <span className="pill green">مثبّت</span>
+              <span className="pill green">{tr("مثبّت", "Installed")}</span>
             ) : pull && pull.state !== "done" ? (
               <PullBar pull={pull} onCancel={() => pulls.cancel.mutate(r.model)} onRetry={() => pulls.start.mutate(r.model)} />
             ) : (
-              <button className="btn small primary" onClick={() => pulls.start.mutate(r.model)}>تنزيل</button>
+              <button className="btn small primary" onClick={() => pulls.start.mutate(r.model)}>{tr("تنزيل", "Download")}</button>
             )}
           </div>
         );
@@ -103,7 +107,7 @@ export function RequiredModels({ status, pulls }: { status: OllamaStatus; pulls:
       {idle.length > 1 && (
         <div className="model-row">
           <button className="btn primary" onClick={() => idle.forEach((r) => pulls.start.mutate(r.model))}>
-            تنزيل كل الناقص{idle.every((r) => r.size) ? <> (<bdi className="ltr">{bytes(idle.reduce((n, r) => n + (r.size ?? 0), 0))}</bdi>)</> : null}
+            {tr("تنزيل كل الناقص", "Download all missing")}{idle.every((r) => r.size) ? <> (<bdi className="ltr">{bytes(idle.reduce((n, r) => n + (r.size ?? 0), 0))}</bdi>)</> : null}
           </button>
         </div>
       )}
@@ -114,7 +118,7 @@ export function RequiredModels({ status, pulls }: { status: OllamaStatus; pulls:
 
 /** What is in memory now, and whether it fits on the graphics card. */
 export function LoadedModels({ status }: { status: OllamaStatus }) {
-  if (!status.loaded.length) return <p className="muted">لا نموذج محمّل الآن؛ يُحمَّل عند أول ترجمة.</p>;
+  if (!status.loaded.length) return <p className="muted">{tr("لا نموذج محمّل الآن؛ يُحمَّل عند أول ترجمة.", "No model is loaded now; one loads at the first translation.")}</p>;
   return (
     <div className="card model-list">
       {status.loaded.map((m) => {
@@ -129,17 +133,24 @@ export function LoadedModels({ status }: { status: OllamaStatus }) {
             <div className="split" title={`GPU ${m.gpu_percent}% · CPU ${m.cpu_percent}%`}>
               <div className="split-gpu" style={{ width: `${m.gpu_percent}%` }} />
             </div>
-            <span className="pull-text">بطاقة الرسوم {m.gpu_percent}% · المعالج {m.cpu_percent}%</span>
+            <span className="pull-text">
+              {tr("بطاقة الرسوم", "GPU")} {m.gpu_percent}% · {tr("المعالج", "CPU")} {m.cpu_percent}%
+            </span>
             {onPurpose ? (
-              <p className="hint">يعمل على المعالج عمدًا، كي تبقى بطاقة الرسوم لنموذج الترجمة.</p>
+              <p className="hint">
+                {tr("يعمل على المعالج عمدًا، كي تبقى بطاقة الرسوم لنموذج الترجمة.", "Runs on the CPU on purpose, so the GPU stays free for the translation model.")}
+              </p>
             ) : (
               !m.fits && (
                 <p className="hint warn">
                   {m.gpu_percent === 0
-                    ? "يعمل النموذج كله على المعالج، فالترجمة أبطأ بكثير."
-                    : "لا يتّسع النموذج كله في ذاكرة بطاقة الرسوم، فالترجمة أبطأ."}{" "}
-                  لتسريعها: أغلق البرامج التي تستعمل البطاقة، أو اختر نموذجًا أصغر مثل{" "}
-                  <bdi className="ltr">gemma3:4b</bdi> (جودة أقل).
+                    ? tr("يعمل النموذج كله على المعالج، فالترجمة أبطأ بكثير.", "The whole model runs on the CPU, so translation is much slower.")
+                    : tr("لا يتّسع النموذج كله في ذاكرة بطاقة الرسوم، فالترجمة أبطأ.", "The model doesn’t fit entirely in GPU memory, so translation is slower.")}{" "}
+                  {tr(
+                    "لتسريعها: أغلق البرامج التي تستعمل البطاقة، أو اختر نموذجًا أصغر مثل",
+                    "To speed it up, close programs that use the GPU, or choose a smaller model such as",
+                  )}{" "}
+                  <bdi className="ltr">gemma3:4b</bdi> {tr("(جودة أقل).", "(lower quality).")}
                 </p>
               )
             )}
@@ -150,10 +161,10 @@ export function LoadedModels({ status }: { status: OllamaStatus }) {
   );
 }
 
-const PICKS: { key: "model" | "vision_model" | "embed_model"; role: Role; label: string; capability: string }[] = [
-  { key: "model", role: "translation", label: "نموذج الترجمة", capability: "completion" },
-  { key: "vision_model", role: "vision", label: "نموذج قراءة الصور", capability: "vision" },
-  { key: "embed_model", role: "embedding", label: "نموذج الأمثلة (التضمين)", capability: "embedding" },
+const picks = (): { key: "model" | "vision_model" | "embed_model"; role: Role; label: string; capability: string }[] => [
+  { key: "model", role: "translation", label: tr("نموذج الترجمة", "Translation model"), capability: "completion" },
+  { key: "vision_model", role: "vision", label: tr("نموذج قراءة الصور", "Image reading model"), capability: "vision" },
+  { key: "embed_model", role: "embedding", label: tr("نموذج الأمثلة (التضمين)", "Examples model (embeddings)"), capability: "embedding" },
 ];
 
 /** Choose the default model of each role among the installed, local ones. */
@@ -169,7 +180,7 @@ export function DefaultModels({ status }: { status: OllamaStatus }) {
     !m.remote && (m.capabilities === null || m.capabilities.includes(capability));
   return (
     <div className="card model-list">
-      {PICKS.map((p) => {
+      {picks().map((p) => {
         const current = settings.data[p.key];
         const names = status.installed.filter((m) => usable(m, p.capability)).map((m) => m.name);
         const listed = names.find((n) => sameModel(n, current));
@@ -182,7 +193,7 @@ export function DefaultModels({ status }: { status: OllamaStatus }) {
               disabled={save.isPending}
               onChange={(e) => save.mutate({ [p.key]: e.target.value })}
             >
-              {!listed && <option value={current}>{current} (غير مثبّت)</option>}
+              {!listed && <option value={current}>{current} ({tr("غير مثبّت", "not installed")})</option>}
               {names.map((n) => (
                 <option key={n} value={n}>{n}</option>
               ))}
@@ -206,7 +217,7 @@ export function InstalledModels({ status }: { status: OllamaStatus }) {
       ["ollama", "health"].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
     },
   });
-  if (!status.installed.length) return <p className="muted">لا نماذج مثبّتة بعد.</p>;
+  if (!status.installed.length) return <p className="muted">{tr("لا نماذج مثبّتة بعد.", "No models installed yet.")}</p>;
   return (
     <div className="card model-list">
       {status.installed.map((m) => (
@@ -214,8 +225,8 @@ export function InstalledModels({ status }: { status: OllamaStatus }) {
           <div className="model-main">
             <div>
               <bdi className="ltr model-name">{m.name}</bdi>{" "}
-              {m.roles.map((r) => <span className="pill green" key={r}>{ROLE[r]}</span>)}
-              {m.remote && <span className="pill red">خادم بعيد: غير مسموح</span>}
+              {m.roles.map((r) => <span className="pill green" key={r}>{roleLabel(r)}</span>)}
+              {m.remote && <span className="pill red">{tr("خادم بعيد: غير مسموح", "Remote server: not allowed")}</span>}
             </div>
             <span className="muted" style={{ fontSize: 12.5 }}>
               <bdi className="ltr">{[bytes(m.size), m.parameter_size, m.quantization].filter(Boolean).join(" · ")}</bdi>
@@ -223,12 +234,12 @@ export function InstalledModels({ status }: { status: OllamaStatus }) {
           </div>
           {confirming === m.name ? (
             <span className="confirm-inline">
-              {m.roles.length ? "التطبيق يستعمله. حذفه؟" : "حذف النموذج؟"}
-              <button className="btn small danger" disabled={remove.isPending} onClick={() => remove.mutate(m.name)}>حذف</button>
-              <button className="btn small" onClick={() => setConfirming(null)}>إلغاء</button>
+              {m.roles.length ? tr("التطبيق يستعمله. حذفه؟", "The app uses it. Delete it?") : tr("حذف النموذج؟", "Delete the model?")}
+              <button className="btn small danger" disabled={remove.isPending} onClick={() => remove.mutate(m.name)}>{tr("حذف", "Delete")}</button>
+              <button className="btn small" onClick={() => setConfirming(null)}>{tr("إلغاء", "Cancel")}</button>
             </span>
           ) : (
-            <button className="btn small" onClick={() => setConfirming(m.name)}>حذف</button>
+            <button className="btn small" onClick={() => setConfirming(m.name)}>{tr("حذف", "Delete")}</button>
           )}
         </div>
       ))}
@@ -251,7 +262,7 @@ export function AddModel({ pulls, status }: { pulls: Pulls; status: OllamaStatus
         }}
       >
         <input className="text-input ltr" value={name} placeholder="gemma3:4b" onChange={(e) => setName(e.target.value)} />
-        <button className="btn" disabled={!name.trim() || pulls.start.isPending}>تنزيل نموذج آخر</button>
+        <button className="btn" disabled={!name.trim() || pulls.start.isPending}>{tr("تنزيل نموذج آخر", "Download another model")}</button>
       </form>
       {others.map((p) => (
         <div className="card model-list" key={p.model}>

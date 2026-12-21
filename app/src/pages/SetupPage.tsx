@@ -5,14 +5,15 @@ import { get, patch, post, put, type DataInfo, type EngineSettings } from "../ap
 import { RequiredModels, usePulls } from "../components/ModelManager";
 import { OllamaMissing, useOllama } from "../components/Ollama";
 import { inTauri, pickFolder } from "../lib/files";
+import { LanguageSwitch, tr } from "../i18n";
 
-const STEPS = ["البيانات", "Ollama", "النماذج", "المشروع", "الفصل"];
+const steps = () => [tr("البيانات", "Data"), "Ollama", tr("النماذج", "Models"), tr("المشروع", "Project"), tr("الفصل", "Chapter")];
 
 function Buttons({ back, children }: { back?: () => void; children: React.ReactNode }) {
   return (
     <div className="toolbar wizard-buttons">
       {children}
-      {back && <button className="btn" onClick={back}>السابق</button>}
+      {back && <button className="btn" onClick={back}>{tr("السابق", "Back")}</button>}
     </div>
   );
 }
@@ -34,19 +35,29 @@ function FolderStep({ next }: { next: () => void }) {
   });
   return (
     <>
-      <h1>أهلًا بك في مترجم أدبي</h1>
-      <p>يترجم الروايات الإنجليزية إلى عربية فصيحة أدبية على جهازك. رواياتك لا تغادره أبدًا.</p>
-      <h3>أين تُحفظ رواياتك؟</h3>
+      <h1>{tr("أهلًا بك في مترجم أدبي", "Welcome to Literary Translator")}</h1>
+      <p>
+        {tr(
+          "يترجم الروايات الإنجليزية إلى عربية فصيحة أدبية على جهازك. رواياتك لا تغادره أبدًا.",
+          "It translates English novels into literary Modern Standard Arabic on your computer. Your novels never leave it.",
+        )}
+      </p>
+      <h3>{tr("أين تُحفظ رواياتك؟", "Where should your novels be kept?")}</h3>
       <div className="card folder-row">
         <bdi className="ltr">{folder ?? "…"}</bdi>
         {inTauri() && (
-          <button className="btn small" onClick={async () => setChosen((await pickFolder()) ?? chosen)}>مجلد آخر…</button>
+          <button className="btn small" onClick={async () => setChosen((await pickFolder()) ?? chosen)}>{tr("مجلد آخر…", "Another folder…")}</button>
         )}
       </div>
-      <p className="muted">المجلد المقترح مناسب لأغلب الناس، ويمكن تغييره لاحقًا من الإعدادات.</p>
+      <p className="muted">
+        {tr(
+          "المجلد المقترح مناسب لأغلب الناس، ويمكن تغييره لاحقًا من الإعدادات.",
+          "The suggested folder suits most people, and you can change it later in Settings.",
+        )}
+      </p>
       {save.error && <div className="error-box">{save.error.message}</div>}
       <Buttons>
-        <button className="btn primary" disabled={!folder || save.isPending} onClick={() => save.mutate()}>التالي</button>
+        <button className="btn primary" disabled={!folder || save.isPending} onClick={() => save.mutate()}>{tr("التالي", "Next")}</button>
       </Buttons>
     </>
   );
@@ -56,22 +67,27 @@ function OllamaStep({ next, back }: { next: () => void; back: () => void }) {
   const ollama = useOllama();
   return (
     <>
-      <h1>برنامج Ollama</h1>
+      <h1>{tr("برنامج Ollama", "Ollama")}</h1>
       {ollama.data?.running ? (
-        <p className="ok-line">✓ Ollama <bdi className="ltr">{ollama.data.version}</bdi> يعمل على جهازك.</p>
+        <p className="ok-line">✓ Ollama <bdi className="ltr">{ollama.data.version}</bdi> {tr("يعمل على جهازك.", "is running on your computer.")}</p>
       ) : (
         <OllamaMissing status={ollama.data} checking={ollama.isFetching} onCheck={() => ollama.refetch()} />
       )}
       <Buttons back={back}>
-        <button className="btn primary" disabled={!ollama.data?.running} onClick={next}>التالي</button>
+        <button className="btn primary" disabled={!ollama.data?.running} onClick={next}>{tr("التالي", "Next")}</button>
       </Buttons>
     </>
   );
 }
 
-const SIZES = [
-  { model: "gemma3:12b", title: "الأفضل جودة", size: "8.2 GB", hint: "يحتاج إلى نحو 10 غيغابايت من ذاكرة البطاقة أو الحاسوب." },
-  { model: "gemma3:4b", title: "الأخف", size: "3.4 GB", hint: "للأجهزة المحدودة؛ جودته أقل." },
+const sizes = () => [
+  {
+    model: "gemma3:12b",
+    title: tr("الأفضل جودة", "Best quality"),
+    size: "8.2 GB",
+    hint: tr("يحتاج إلى نحو 10 غيغابايت من ذاكرة البطاقة أو الحاسوب.", "Needs about 10 GB of graphics or computer memory."),
+  },
+  { model: "gemma3:4b", title: tr("الأخف", "Lightest"), size: "3.4 GB", hint: tr("للأجهزة المحدودة؛ جودته أقل.", "For modest computers; lower quality.") },
 ];
 
 function ModelsStep({ next, back }: { next: () => void; back: () => void }) {
@@ -87,10 +103,10 @@ function ModelsStep({ next, back }: { next: () => void; back: () => void }) {
   const ready = status?.running && status.required.every((r) => r.installed);
   return (
     <>
-      <h1>نماذج الترجمة</h1>
-      <p>تُنزَّل مرة واحدة، ثم يعمل كل شيء دون إنترنت.</p>
+      <h1>{tr("نماذج الترجمة", "Translation models")}</h1>
+      <p>{tr("تُنزَّل مرة واحدة، ثم يعمل كل شيء دون إنترنت.", "They are downloaded once; then everything works offline.")}</p>
       <div className="choices">
-        {SIZES.map((s) => (
+        {sizes().map((s) => (
           <button
             key={s.model}
             className={`card choice ${settings.data?.model === s.model ? "on" : ""}`}
@@ -104,11 +120,13 @@ function ModelsStep({ next, back }: { next: () => void; back: () => void }) {
         ))}
       </div>
       {status?.running && <RequiredModels status={status} pulls={pulls} />}
-      {status && !status.running && <div className="error-box">توقّف Ollama. شغّله لمتابعة التنزيل.</div>}
+      {status && !status.running && <div className="error-box">{tr("توقّف Ollama. شغّله لمتابعة التنزيل.", "Ollama stopped. Start it to continue the download.")}</div>}
       {choose.error && <div className="error-box">{choose.error.message}</div>}
-      {!ready && <p className="muted">يمكنك المتابعة أثناء التنزيل؛ لكن الترجمة تنتظر اكتماله.</p>}
+      {!ready && <p className="muted">
+          {tr("يمكنك المتابعة أثناء التنزيل؛ لكن الترجمة تنتظر اكتماله.", "You can continue while it downloads; translation waits until it is done.")}
+        </p>}
       <Buttons back={back}>
-        <button className={`btn ${ready ? "primary" : ""}`} onClick={next}>{ready ? "التالي" : "متابعة أثناء التنزيل"}</button>
+        <button className={`btn ${ready ? "primary" : ""}`} onClick={next}>{ready ? tr("التالي", "Next") : tr("متابعة أثناء التنزيل", "Continue while downloading")}</button>
       </Buttons>
     </>
   );
@@ -133,23 +151,28 @@ function ProjectStep({ next, back }: { next: (projectId: number) => void; back: 
   });
   return (
     <>
-      <h1>مشروعك الأول</h1>
-      <p>لكل رواية مشروع مستقل بذاكرته: أسماء الشخصيات والمصطلحات وأسلوبها.</p>
+      <h1>{tr("مشروعك الأول", "Your first project")}</h1>
+      <p>
+        {tr(
+          "لكل رواية مشروع مستقل بذاكرته: أسماء الشخصيات والمصطلحات وأسلوبها.",
+          "Each novel has its own project with its own memory: character names, terms and style.",
+        )}
+      </p>
       <div className="field">
-        <label>عنوان الرواية بالعربية</label>
+        <label>{tr("عنوان الرواية بالعربية", "Title in Arabic")}</label>
         <input value={title} onChange={(e) => setTitle(e.target.value)} autoFocus />
       </div>
       <div className="field">
-        <label>العنوان الأصلي (اختياري)</label>
+        <label>{tr("العنوان الأصلي (اختياري)", "Original title (optional)")}</label>
         <input className="ltr" value={original} onChange={(e) => setOriginal(e.target.value)} />
       </div>
       <div className="field">
-        <label>المؤلف (اختياري)</label>
+        <label>{tr("المؤلف (اختياري)", "Author (optional)")}</label>
         <input className="ltr" value={author} onChange={(e) => setAuthor(e.target.value)} />
       </div>
       {create.error && <div className="error-box">{create.error.message}</div>}
       <Buttons back={back}>
-        <button className="btn primary" disabled={!title.trim() || create.isPending} onClick={() => create.mutate()}>إنشاء</button>
+        <button className="btn primary" disabled={!title.trim() || create.isPending} onClick={() => create.mutate()}>{tr("إنشاء", "Create")}</button>
       </Buttons>
     </>
   );
@@ -159,8 +182,21 @@ function ProjectStep({ next, back }: { next: (projectId: number) => void; back: 
 export default function SetupPage() {
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const [step, setStep] = useState(0);
-  const [projectId, setProjectId] = useState<number>();
+  // kept for the session, so switching the interface language doesn't restart the wizard
+  const [step, setStepState] = useState(() => Number(sessionStorage.getItem("lt.setup.step") ?? 0));
+  const [projectId, setProjectIdState] = useState<number | undefined>(
+    () => Number(sessionStorage.getItem("lt.setup.project")) || undefined,
+  );
+  const setStep = (update: (s: number) => number) =>
+    setStepState((s) => {
+      const value = update(s);
+      sessionStorage.setItem("lt.setup.step", String(value));
+      return value;
+    });
+  const setProjectId = (id: number) => {
+    sessionStorage.setItem("lt.setup.project", String(id));
+    setProjectIdState(id);
+  };
   const skip = useMutation({
     mutationFn: () => post("/setup/complete"),
     onSuccess: () => {
@@ -172,8 +208,11 @@ export default function SetupPage() {
   const next = () => setStep((s) => s + 1);
   return (
     <div className="wizard">
+      <div className="wizard-lang">
+        <LanguageSwitch />
+      </div>
       <ol className="wizard-steps">
-        {STEPS.map((label, i) => (
+        {steps().map((label, i) => (
           <li key={label} className={i === step ? "on" : i < step ? "past" : ""} aria-current={i === step ? "step" : undefined}>
             <span>{i < step ? "✓" : i + 1}</span> {label}
           </li>
@@ -186,19 +225,30 @@ export default function SetupPage() {
         {step === 3 && <ProjectStep back={back} next={(id) => { setProjectId(id); next(); }} />}
         {step === 4 && (
           <>
-            <h1>الفصل الأول</h1>
-            <p>أضف فصلًا إنجليزيًا: ملف TXT أو DOCX، أو صور صفحاته، أو الصق نصّه. ثم اضغط «إضافة وبدء الترجمة».</p>
+            <h1>{tr("الفصل الأول", "The first chapter")}</h1>
+            <p>
+              {tr(
+                "أضف فصلًا إنجليزيًا: ملف TXT أو DOCX، أو صور صفحاته، أو الصق نصّه. ثم اضغط «إضافة وبدء الترجمة».",
+                "Add an English chapter: a TXT or DOCX file, images of its pages, or paste its text. Then click “Add and start translating”.",
+              )}
+            </p>
             <Buttons>
-              <button className="btn primary" onClick={() => navigate(`/projects/${projectId}/chapters/new?tab=files`)}>اختيار ملف</button>
-              <button className="btn" onClick={() => navigate(`/projects/${projectId}/chapters/new`)}>لصق النص</button>
-              <button className="btn" onClick={() => navigate(`/projects/${projectId}`)}>لاحقًا</button>
+              <button className="btn primary" onClick={() => navigate(`/projects/${projectId}/chapters/new?tab=files`)}>
+                {tr("اختيار ملف", "Choose a file")}
+              </button>
+              <button className="btn" onClick={() => navigate(`/projects/${projectId}/chapters/new`)}>
+                {tr("لصق النص", "Paste the text")}
+              </button>
+              <button className="btn" onClick={() => navigate(`/projects/${projectId}`)}>
+                {tr("لاحقًا", "Later")}
+              </button>
             </Buttons>
           </>
         )}
       </div>
       {step < 4 && (
         <button className="linklike inline muted" onClick={() => skip.mutate()} disabled={skip.isPending}>
-          تخطّي الإعداد
+          {tr("تخطّي الإعداد", "Skip setup")}
         </button>
       )}
     </div>

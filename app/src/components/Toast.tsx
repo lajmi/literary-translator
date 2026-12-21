@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useRef, useState } from "react";
+import { tr } from "../i18n";
 
 /** A short message at the bottom of the window, optionally with an action ("تراجع"). */
 export interface ToastOptions {
@@ -36,7 +37,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
               {toast.action.label}
             </button>
           )}
-          <button className="toast-close" aria-label="إغلاق" onClick={() => setToast(null)}>
+          <button className="toast-close" aria-label={tr("إغلاق", "Close")} onClick={() => setToast(null)}>
             ×
           </button>
         </div>

@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { get, type Revision } from "../../api";
 import Modal from "../../components/Modal";
 import { timeOf } from "../../lib/arabic";
+import { tr } from "../../i18n";
 
 export function useRevisions(segmentId?: number) {
   return useQuery({
@@ -15,13 +16,13 @@ export function useRevisions(segmentId?: number) {
 export default function HistoryModal({ segmentId, onClose }: { segmentId: number; onClose: () => void }) {
   const revs = useRevisions(segmentId);
   return (
-    <Modal title="سجل التعديلات" onClose={onClose} wide>
+    <Modal title={tr("سجل التعديلات", "Edit history")} onClose={onClose} wide>
       {revs.isLoading && <p className="muted">…</p>}
-      {revs.data?.length === 0 && <p className="muted">لا تعديلات بعد.</p>}
+      {revs.data?.length === 0 && <p className="muted">{tr("لا تعديلات بعد.", "No edits yet.")}</p>}
       {[...(revs.data ?? [])].reverse().map((r) => (
         <div key={r.id} className="rev">
           <div className="who">
-            {r.source === "user" ? "أنت" : <>النموذج <span className="ltr">{r.model ?? ""}</span></>} ·{" "}
+            {r.source === "user" ? tr("أنت", "You") : <>{tr("النموذج", "Model")} <span className="ltr">{r.model ?? ""}</span></>} ·{" "}
             {timeOf(r.created_at)}
           </div>
           {r.before && <div className="before">{r.before}</div>}
@@ -30,7 +31,7 @@ export default function HistoryModal({ segmentId, onClose }: { segmentId: number
       ))}
       <div className="buttons">
         <button className="btn" onClick={onClose}>
-          إغلاق
+          {tr("إغلاق", "Close")}
         </button>
       </div>
     </Modal>

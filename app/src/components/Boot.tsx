@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { friendly } from "../api";
+import { tr } from "../i18n";
 import { engineStatus, openLogsFolder, restartEngine, type EngineStatus } from "../config";
 
 const STARTING: EngineStatus = { state: "starting", url: null, message: null, managed: true };
@@ -11,16 +12,21 @@ function EngineFailed({ message, onRestart }: { message: string | null; onRestar
   return (
     <div className="fullscreen">
       <div className="card fullscreen-card">
-        <h1>توقّف محرّك الترجمة</h1>
-        <p>عملك محفوظ. أعد تشغيل المحرّك، وإن تكرّر التوقّف فافتح مجلد السجلات وأرسل ملف engine.log لمن يساعدك.</p>
+        <h1>{tr("توقّف محرّك الترجمة", "The translation engine stopped")}</h1>
+        <p>
+          {tr(
+            "عملك محفوظ. أعد تشغيل المحرّك، وإن تكرّر التوقّف فافتح مجلد السجلات وأرسل ملف engine.log لمن يساعدك.",
+            "Your work is saved. Restart the engine; if it keeps stopping, open the logs folder and send engine.log to whoever helps you.",
+          )}
+        </p>
         {message && <pre className="error-box ltr engine-error">{friendly(message.replace(/^error: /gm, ""))}</pre>}
         {logError && <div className="error-box">{logError}</div>}
         <div className="toolbar">
           <button className="btn primary" onClick={onRestart}>
-            إعادة التشغيل
+            {tr("إعادة التشغيل", "Restart")}
           </button>
-          <button className="btn" onClick={() => openLogsFolder().catch(() => setLogError("لا توجد سجلات بعد."))}>
-            فتح مجلد السجلات
+          <button className="btn" onClick={() => openLogsFolder().catch(() => setLogError(tr("لا توجد سجلات بعد.", "No logs yet.")))}>
+            {tr("فتح مجلد السجلات", "Open logs folder")}
           </button>
         </div>
       </div>
@@ -69,9 +75,9 @@ export default function Boot({ children }: { children: React.ReactNode }) {
       {status.state === "starting" && (
         <div className="fullscreen">
           <div className="splash">
-            <div className="brand-mark">م</div>
-            <div className="brand-name">مترجم أدبي</div>
-            <p className="muted">يبدأ التشغيل…</p>
+            <div className="brand-mark">{tr("م", "L")}</div>
+            <div className="brand-name">{tr("مترجم أدبي", "Literary Translator")}</div>
+            <p className="muted">{tr("يبدأ التشغيل…", "Starting…")}</p>
           </div>
         </div>
       )}

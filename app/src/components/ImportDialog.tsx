@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useNavigate } from "react-router";
 import type { ProjectSummary } from "../api";
 import Modal from "./Modal";
+import { tr } from "../i18n";
 
 /** Dashboard "استيراد فصول": choose the novel, then add files on its new-chapter page. */
 export default function ImportDialog({
@@ -14,9 +15,9 @@ export default function ImportDialog({
   const [projectId, setProjectId] = useState<number | undefined>(projects[0]?.id);
   const navigate = useNavigate();
   return (
-    <Modal title="استيراد فصول" onClose={onClose}>
+    <Modal title={tr("استيراد فصول", "Import chapters")} onClose={onClose}>
       <div className="field">
-        <label>إلى أي رواية؟</label>
+        <label>{tr("إلى أي رواية؟", "Into which novel?")}</label>
         <select value={projectId} onChange={(e) => setProjectId(Number(e.target.value))}>
           {projects.map((p) => (
             <option key={p.id} value={p.id}>
@@ -31,10 +32,10 @@ export default function ImportDialog({
           disabled={!projectId}
           onClick={() => navigate(`/projects/${projectId}/chapters/new?tab=files`)}
         >
-          متابعة
+          {tr("متابعة", "Continue")}
         </button>
         <button className="btn" onClick={onClose}>
-          إلغاء
+          {tr("إلغاء", "Cancel")}
         </button>
       </div>
     </Modal>

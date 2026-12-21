@@ -6,12 +6,13 @@ import { apiBase } from "../config";
 import { BookIcon, ColumnsIcon, GearIcon, UsersIcon } from "./Icons";
 import { useTranslationWatcher } from "../lib/translations";
 import { OllamaMissing, useOllama } from "./Ollama";
+import { LanguageSwitch, tr } from "../i18n";
 
-const NAV = [
-  { to: "/", label: "المشاريع", icon: <BookIcon />, end: true },
-  { to: "/editor", label: "المحرر", icon: <ColumnsIcon /> },
-  { to: "/memory", label: "ذاكرة الرواية", icon: <UsersIcon /> },
-  { to: "/settings", label: "النماذج والإعدادات", icon: <GearIcon /> },
+const nav = () => [
+  { to: "/", label: tr("المشاريع", "Projects"), icon: <BookIcon />, end: true },
+  { to: "/editor", label: tr("المحرر", "Editor"), icon: <ColumnsIcon /> },
+  { to: "/memory", label: tr("ذاكرة الرواية", "Novel memory"), icon: <UsersIcon /> },
+  { to: "/settings", label: tr("النماذج والإعدادات", "Models & settings"), icon: <GearIcon /> },
 ];
 
 /** Local model status, polled from GET /health. */
@@ -36,15 +37,15 @@ function ModelCard() {
   const state = !data
     ? "…"
     : ok
-      ? "يعمل على الجهاز · دون إنترنت"
+      ? tr("يعمل على الجهاز · دون إنترنت", "Running on this computer · offline")
       : data.model
         ? data.ollama
-          ? "النموذج غير مثبّت"
-          : "Ollama متوقف"
-        : "المحرّك غير متاح";
+          ? tr("النموذج غير مثبّت", "Model not installed")
+          : tr("Ollama متوقف", "Ollama stopped")
+        : tr("المحرّك غير متاح", "Engine unavailable");
   return (
     <div className="model-card">
-      <div className="label">النموذج المحلي</div>
+      <div className="label">{tr("النموذج المحلي", "Local model")}</div>
       <div className="name">{data?.model || "—"}</div>
       <div>
         <span className={`dot ${ok ? "" : "off"}`} />
@@ -64,10 +65,10 @@ function OllamaGate({ children }: { children: React.ReactNode }) {
   return (
     <div className="page">
       <div className="card fullscreen-card">
-        <h1>Ollama {ollama.data.binary ? "لا يعمل" : "غير مثبّت"}</h1>
+        <h1>Ollama {ollama.data.binary ? tr("لا يعمل", "is not running") : tr("غير مثبّت", "is not installed")}</h1>
         <OllamaMissing status={ollama.data} checking={ollama.isFetching} onCheck={() => ollama.refetch()} />
         <button className="linklike inline muted" style={{ marginTop: 18 }} onClick={() => setDismissed(true)}>
-          متابعة دون ترجمة (للمراجعة والتصدير)
+          {tr("متابعة دون ترجمة (للمراجعة والتصدير)", "Continue without translating (review and export)")}
         </button>
       </div>
     </div>
@@ -86,22 +87,22 @@ export default function Layout() {
     <div className="app">
       <aside className={`sidebar ${rail ? "rail" : ""}`}>
         <div className="brand">
-          <div className="brand-mark">م</div>
+          <div className="brand-mark">{tr("م", "L")}</div>
           {!rail && (
             <div>
-              <div className="brand-name">مترجم أدبي</div>
-              <div className="brand-sub">ترجمة أدبية على جهازك</div>
+              <div className="brand-name">{tr("مترجم أدبي", "Literary Translator")}</div>
+              <div className="brand-sub">{tr("ترجمة أدبية على جهازك", "Literary translation on your computer")}</div>
             </div>
           )}
         </div>
         <nav className="nav">
-          {NAV.map((n) => (
+          {nav().map((n) => (
             <NavLink
               key={n.to}
               to={n.to}
               end={n.end}
               title={n.label}
-              // project pages (/projects/:id) belong to "المشاريع"
+              // project pages (/projects/:id) belong to "Projects"
               className={({ isActive }) =>
                 isActive || (n.to === "/" && pathname.startsWith("/projects")) ? "active" : ""
               }
@@ -119,6 +120,7 @@ export default function Layout() {
         ) : (
           <ModelCard />
         )}
+        <LanguageSwitch compact={rail} />
       </aside>
       <main className="main">
         <OllamaGate>

@@ -3,6 +3,7 @@ import { displayed, type Segment } from "../../api";
 import { CheckIcon, RefreshIcon, TrashIcon } from "../../components/Icons";
 import StatusChip from "../../components/StatusChip";
 import { AUTOSAVE_IDLE_MS } from "../../config";
+import { tr } from "../../i18n";
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -132,23 +133,23 @@ export default function SegmentRow(p: RowProps) {
                 p.onEdit();
               }
             }}
-            title="انقر للتعديل"
+            title={tr("انقر للتعديل", "Click to edit")}
           >
-            {text ? highlight(text, p.forms) : p.translating ? "…" : "لم يُترجم بعد — انقر لكتابة الترجمة"}
+            {text ? highlight(text, p.forms) : p.translating ? "…" : tr("لم يُترجم بعد — انقر لكتابة الترجمة", "Not translated yet — click to write the translation")}
           </div>
         )}
         <div className="actions">
           <StatusChip seg={seg} translating={p.translating} />
-          {p.unsaved && <span className="unsaved-dot" title="غير محفوظ بعد" />}
+          {p.unsaved && <span className="unsaved-dot" title={tr("غير محفوظ بعد", "Not saved yet")} />}
           {p.selected && !p.translating && (
             <>
               <span style={{ flex: 1 }} />
               <button className="btn small" onClick={p.onRetranslate}>
-                <RefreshIcon /> إعادة الترجمة
+                <RefreshIcon /> {tr("إعادة الترجمة", "Retranslate")}
               </button>
               {seg.status !== "approved" && text && (
                 <button className="btn primary small" onClick={() => p.onApprove()}>
-                  <CheckIcon /> اعتماد
+                  <CheckIcon /> {tr("اعتماد", "Approve")}
                 </button>
               )}
             </>
@@ -160,17 +161,17 @@ export default function SegmentRow(p: RowProps) {
       </div>
       {p.selected && p.alternatives.length > 0 && (
         <div className="alternatives">
-          <div className="label">ترجمات بديلة</div>
+          <div className="label">{tr("ترجمات بديلة", "Alternative translations")}</div>
           {p.alternatives.map((a, i) => (
             <button key={i} className="alt" onClick={() => p.onSave(a.text)}>
               {a.text}
-              {a.model && <small className="ltr" style={{ textAlign: "right" }}>{a.model}</small>}
+              {a.model && <small className="ltr ui-start">{a.model}</small>}
             </button>
           ))}
         </div>
       )}
     </div>
-    <button className="btn small icon-danger seg-del" title="حذف المقطع" onClick={p.onDelete}>
+    <button className="btn small icon-danger seg-del" title={tr("حذف المقطع", "Delete section")} onClick={p.onDelete}>
       <TrashIcon />
     </button>
     </div>

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { tr } from "../../i18n";
 
 /**
  * Screen 6: a new section inserted between two others. English source on one side;
@@ -30,14 +31,19 @@ export default function NewSegmentCard({
       <span className="seg-num">{number}</span>
       <div className="seg new-seg" onKeyDown={keys}>
         <div>
-          <div className="new-hint">مقطع جديد: اكتب النص الإنجليزي، ثم ترجمه أو اكتب ترجمتك مباشرة.</div>
+          <div className="new-hint">
+            {tr(
+              "مقطع جديد: اكتب النص الإنجليزي، ثم ترجمه أو اكتب ترجمتك مباشرة.",
+              "New section: type the English text, then translate it or type your own translation.",
+            )}
+          </div>
           <textarea
             className="ar"
             dir="rtl"
             rows={2}
             value={arabic}
             placeholder="—"
-            aria-label="الترجمة العربية (اختياري)"
+            aria-label={tr("الترجمة العربية (اختياري)", "Arabic translation (optional)")}
             onChange={(e) => setArabic(e.target.value)}
           />
         </div>
@@ -56,20 +62,20 @@ export default function NewSegmentCard({
           <div className="toolbar">
             {arabic.trim() ? (
               <button className="btn primary small" disabled={!ready} onClick={() => onSave(source, arabic, false)}>
-                إضافة بترجمتي
+                {tr("إضافة بترجمتي", "Add with my translation")}
               </button>
             ) : (
               <button className="btn primary small" disabled={!ready} onClick={() => onSave(source, "", true)}>
-                إضافة وترجمة
+                {tr("إضافة وترجمة", "Add and translate")}
               </button>
             )}
             {!arabic.trim() && (
               <button className="btn small" disabled={!ready} onClick={() => onSave(source, "", false)}>
-                إضافة فقط
+                {tr("إضافة فقط", "Add only")}
               </button>
             )}
             <button className="btn small ghost" onClick={onCancel}>
-              إلغاء
+              {tr("إلغاء", "Cancel")}
             </button>
           </div>
         </div>

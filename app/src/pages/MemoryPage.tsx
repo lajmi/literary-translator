@@ -22,18 +22,27 @@ import { inTauri, pickFile, pickSavePath } from "../lib/files";
 import LearnedCard, { useLearnedRefresh } from "./learning/LearnedCard";
 import EntryForm from "./memory/EntryForm";
 import { useProjects } from "./ProjectsPage";
+import { tr } from "../i18n";
 
 type Tab = "characters" | "glossary" | "phrasebook" | "style" | "summaries" | "suggestions" | "learned";
 type Scope = "project" | "global";
 
-const ADD_LABEL: Record<MemoryKind, string> = {
-  characters: "إضافة شخصية",
-  glossary: "إضافة مصطلح",
-  phrasebook: "إضافة تعبير",
-  style: "إضافة قاعدة",
-};
-const CATEGORY: Record<string, string> = { place: "مكان", term: "مصطلح", title: "لقب", item: "غرض", other: "أخرى" };
-const GENDER: Record<string, string> = { male: "ذكر", female: "أنثى", unknown: "—" };
+const addLabel = (kind: MemoryKind): string =>
+  ({
+    characters: tr("إضافة شخصية", "Add character"),
+    glossary: tr("إضافة مصطلح", "Add term"),
+    phrasebook: tr("إضافة تعبير", "Add phrase"),
+    style: tr("إضافة قاعدة", "Add rule"),
+  })[kind];
+const category = (c: string): string =>
+  ({
+    place: tr("مكان", "Place"),
+    term: tr("مصطلح", "Term"),
+    title: tr("لقب", "Title"),
+    item: tr("غرض", "Item"),
+    other: tr("أخرى", "Other"),
+  })[c] ?? c;
+const gender = (g: string): string => ({ male: tr("ذكر", "Male"), female: tr("أنثى", "Female") })[g] ?? "—";
 
 /** One changed Arabic form of an approved name or term. */
 interface Rename {
@@ -109,7 +118,7 @@ function RenameDialog({ projectId, renames, onClose }: { projectId: number; rena
       for (const key of ["chapter", "chapters", "projects", "progress", "continue", "search", "revisions"]) {
         qc.invalidateQueries({ queryKey: [key] });
       }
-      toast({ message: `عُدِّل ${segments} مقطعاً في الترجمات السابقة.` });
+      toast({ message: tr(`عُدِّل ${segments} مقطعاً في الترجمات السابقة.`, `${segments} sections changed in earlier translations.`) });
       onClose();
     },
   });
@@ -120,21 +129,28 @@ function RenameDialog({ projectId, renames, onClose }: { projectId: number; rena
   }, [nothing, onClose]);
   if (nothing) return null;
   return (
-    <Modal title="تطبيق التغيير على الفصول المترجمة" onClose={onClose} wide>
-      {loading && <p className="muted">أبحث في الفصول المترجمة…</p>}
+    <Modal title={tr("تطبيق التغيير على الفصول المترجمة", "Apply the change to translated chapters")} onClose={onClose} wide>
+      {loading && <p className="muted">{tr("أبحث في الفصول المترجمة…", "Searching the translated chapters…")}</p>}
       {failed && <div className="error-box">{failed.message}</div>}
       {found.map(({ r, p }) => (
         <div key={r.old + r.new} className="rename-block">
           <p>
-            <bdi className="en">{r.label}</bdi>: وُجد «<bdi>{r.old}</bdi>» في {p.segments} مقطعاً من {p.chapters}{" "}
-            {p.chapters === 1 ? "فصل" : "فصول"}
-            {p.human > 0 && <span className="muted"> (منها {p.human} نصّ عدّلتَه أو اعتمدتَه)</span>}. هل تستبدل به «
-            <bdi>{r.new}</bdi>»؟
+            <bdi className="en">{r.label}</bdi>:{" "}
+            {tr(
+              `وُجد «${r.old}» في ${p.segments} مقطعاً من ${p.chapters} ${p.chapters === 1 ? "فصل" : "فصول"}`,
+              `«${r.old}» was found in ${p.segments} sections of ${p.chapters} ${p.chapters === 1 ? "chapter" : "chapters"}`,
+            )}
+            {p.human > 0 && (
+              <span className="muted">
+                {tr(` (منها ${p.human} نصّ عدّلتَه أو اعتمدتَه)`, ` (${p.human} of them edited or approved by you)`)}
+              </span>
+            )}
+            {tr(`. هل تستبدل به «${r.new}»؟`, `. Replace it with «${r.new}»?`)}
           </p>
           {p.examples.map((e) => (
             <div key={e.segment_id} className="rename-example">
               <div className="muted">
-                <bdi>{e.chapter_title}</bdi> · المقطع {e.position + 1}
+                <bdi>{e.chapter_title}</bdi> · {tr("المقطع", "Section")} {e.position + 1}
               </div>
               <div className="rename-before">{e.before}</div>
               <div className="rename-after">{e.after}</div>
@@ -144,14 +160,17 @@ function RenameDialog({ projectId, renames, onClose }: { projectId: number; rena
       ))}
       {apply.error && <div className="error-box">{apply.error.message}</div>}
       <p className="muted" style={{ fontSize: 12 }}>
-        تبقى حالة كل مقطع كما هي، ويُحفظ النصّ السابق في سجلّ التعديلات. الترجمات القادمة تستعمل الصيغة الجديدة في الحالتين.
+        {tr(
+          "تبقى حالة كل مقطع كما هي، ويُحفظ النصّ السابق في سجلّ التعديلات. الترجمات القادمة تستعمل الصيغة الجديدة في الحالتين.",
+          "Each section keeps its status, and the previous text is kept in the edit history. Future translations use the new form either way.",
+        )}
       </p>
       <div className="buttons">
         <button className="btn primary" disabled={loading || !found.length || apply.isPending} onClick={() => apply.mutate()}>
-          {apply.isPending ? "جارٍ التطبيق…" : "تطبيق على كل الفصول"}
+          {apply.isPending ? tr("جارٍ التطبيق…", "Applying…") : tr("تطبيق على كل الفصول", "Apply to all chapters")}
         </button>
         <button className="btn" onClick={onClose} disabled={apply.isPending}>
-          الترجمات القادمة فقط
+          {tr("الترجمات القادمة فقط", "Future translations only")}
         </button>
       </div>
     </Modal>
@@ -168,7 +187,7 @@ export function MemoryIndex() {
   const projects = useProjects();
   if (projects.isLoading) return <div className="empty">…</div>;
   const p = projects.data?.find((x) => x.last_edit) ?? projects.data?.[0];
-  return p ? <Navigate to={`/memory/${p.id}`} replace /> : <div className="empty">لا مشاريع بعد.</div>;
+  return p ? <Navigate to={`/memory/${p.id}`} replace /> : <div className="empty">{tr("لا مشاريع بعد.", "No projects yet.")}</div>;
 }
 
 function Suggestions({ projectId, compact }: { projectId: number; compact?: boolean }) {
@@ -193,14 +212,14 @@ function Suggestions({ projectId, compact }: { projectId: number; compact?: bool
     },
   });
   const items = [
-    ...(sugg.data?.characters ?? []).map((c) => ({ sid: c.sid, en: c.name_en, ar: c.name_ar, type: "شخصية" })),
-    ...(sugg.data?.glossary ?? []).map((t) => ({ sid: t.sid, en: t.term_en, ar: t.term_ar, type: CATEGORY[t.category] })),
+    ...(sugg.data?.characters ?? []).map((c) => ({ sid: c.sid, en: c.name_en, ar: c.name_ar, type: tr("شخصية", "Character") })),
+    ...(sugg.data?.glossary ?? []).map((t) => ({ sid: t.sid, en: t.term_en, ar: t.term_ar, type: category(t.category) })),
   ];
   if (compact && !items.length) return null;
   return (
     <div className={compact ? "suggest" : "card"} style={compact ? { marginTop: 0 } : { padding: 18 }}>
-      <h4 style={{ marginTop: 0 }}>مستخرجة آلياً · بانتظار اعتمادك</h4>
-      {!items.length && <p className="muted">لا اقتراحات معلّقة.</p>}
+      <h4 style={{ marginTop: 0 }}>{tr("مستخرجة آلياً · بانتظار اعتمادك", "Extracted automatically · awaiting your approval")}</h4>
+      {!items.length && <p className="muted">{tr("لا اقتراحات معلّقة.", "No pending suggestions.")}</p>}
       {items.slice(0, compact ? 3 : undefined).map((s) => (
         <div className="item" key={s.sid} style={{ marginBottom: 14 }}>
           {editing === s.sid ? (
@@ -208,7 +227,7 @@ function Suggestions({ projectId, compact }: { projectId: number; compact?: bool
           ) : (
             <strong className="ar-display" style={{ fontSize: 18 }}>{s.ar}</strong>
           )}
-          <div className="en ltr" style={{ textAlign: "right", fontSize: 12.5, color: "var(--muted)" }}>
+          <div className="en ltr ui-start" style={{ fontSize: 12.5, color: "var(--muted)" }}>
             {s.en} · {s.type}
           </div>
           <div className="toolbar" style={{ marginTop: 8 }}>
@@ -216,18 +235,20 @@ function Suggestions({ projectId, compact }: { projectId: number; compact?: bool
               className="btn primary small"
               onClick={() => act.mutate({ sid: s.sid, action: "approve", ar: editing === s.sid ? ar : undefined })}
             >
-              اعتماد
+              {tr("اعتماد", "Approve")}
             </button>
             <button className="btn small" onClick={() => (setEditing(s.sid), setAr(s.ar))}>
-              تعديل
+              {tr("تعديل", "Edit")}
             </button>
             <button className="btn small" onClick={() => act.mutate({ sid: s.sid, action: "reject" })}>
-              تجاهل
+              {tr("تجاهل", "Dismiss")}
             </button>
           </div>
         </div>
       ))}
-      {compact && items.length > 3 && <span className="muted">و{items.length - 3} أخرى في تبويب الاقتراحات.</span>}
+      {compact && items.length > 3 && <span className="muted">
+          {tr(`و${items.length - 3} أخرى في تبويب الاقتراحات.`, `and ${items.length - 3} more in the Suggestions tab.`)}
+        </span>}
     </div>
   );
 }
@@ -250,16 +271,18 @@ function LearnedList({ projectId }: { projectId: number }) {
   return (
     <div className="card" style={{ padding: 18 }}>
       <div className="toolbar" style={{ justifyContent: "space-between", marginBottom: 6 }}>
-        <h4 style={{ margin: 0 }}>تعلّمتُ من تعديلاتك · بانتظار اعتمادك</h4>
+        <h4 style={{ margin: 0 }}>{tr("تعلّمتُ من تعديلاتك · بانتظار اعتمادك", "Learned from your edits · awaiting your approval")}</h4>
         <button className="btn small" onClick={() => analyse.mutate()} disabled={analyse.isPending}>
-          {analyse.isPending ? "جارٍ التحليل…" : "إعادة التحليل"}
+          {analyse.isPending ? tr("جارٍ التحليل…", "Analysing…") : tr("إعادة التحليل", "Analyse again")}
         </button>
       </div>
       <p className="muted" style={{ fontSize: 13, marginTop: 0 }}>
-        كل تغيير كرّرته في ثلاثة مقاطع معتمدة أو أكثر يُقترح هنا مصطلحاً أو تعبيراً أو قاعدة أسلوب. لا يُعتمد
-        شيء دون موافقتك.
+        {tr(
+          "كل تغيير كرّرته في ثلاثة مقاطع معتمدة أو أكثر يُقترح هنا مصطلحاً أو تعبيراً أو قاعدة أسلوب. لا يُعتمد شيء دون موافقتك.",
+          "Every change you repeated in three or more approved sections is suggested here as a term, phrase or style rule. Nothing is approved without you.",
+        )}
       </p>
-      {learned.data?.length === 0 && <p className="muted">لا شيء بعد. اعتمد مزيداً من المقاطع المعدَّلة.</p>}
+      {learned.data?.length === 0 && <p className="muted">{tr("لا شيء بعد. اعتمد مزيداً من المقاطع المعدَّلة.", "Nothing yet. Approve more edited sections.")}</p>}
       {learned.data?.map((item) => <LearnedCard key={item.id} item={item} />)}
       {analyse.error && <div className="error-box">{analyse.error.message}</div>}
     </div>
@@ -287,10 +310,14 @@ function Summaries({ project }: { project: ProjectSummary }) {
             <div className="toolbar" style={{ justifyContent: "space-between" }}>
               <strong>{c.title}</strong>
               <button className="btn small" disabled={make.isPending} onClick={() => make.mutate(c.id)}>
-                {make.isPending && make.variables === c.id ? "جارٍ التلخيص…" : s ? "إعادة التلخيص" : "تلخيص"}
+                {make.isPending && make.variables === c.id
+                  ? tr("جارٍ التلخيص…", "Summarising…")
+                  : s
+                    ? tr("إعادة التلخيص", "Summarise again")
+                    : tr("تلخيص", "Summarise")}
               </button>
             </div>
-            {s ? <p>{s.summary_ar}</p> : <div className="muted">لا ملخّص بعد.</div>}
+            {s ? <p>{s.summary_ar}</p> : <div className="muted">{tr("لا ملخّص بعد.", "No summary yet.")}</div>}
           </div>
         );
       })}
@@ -363,18 +390,20 @@ export default function MemoryPage() {
         { path },
       );
       setMessage(
-        action === "export" ? `صُدِّر ${r.rows} سطراً.` : `استُورد: ${r.added} جديد، ${r.updated} محدَّث.`,
+        action === "export"
+          ? tr(`صُدِّر ${r.rows} سطراً.`, `${r.rows} rows exported.`)
+          : tr(`استُورد: ${r.added} جديد، ${r.updated} محدَّث.`, `Imported: ${r.added} new, ${r.updated} updated.`),
       );
       refresh();
     } catch (err) {
-      setMessage(`تعذّرت العملية: ${(err as Error).message}`);
+      setMessage(tr(`تعذّرت العملية: ${(err as Error).message}`, `The operation failed: ${(err as Error).message}`));
     }
   };
 
-  if (!project) return <div className="empty">{projects.isLoading ? "…" : "المشروع غير موجود."}</div>;
+  if (!project) return <div className="empty">{projects.isLoading ? "…" : tr("المشروع غير موجود.", "Project not found.")}</div>;
   const chapterNo = (id: number | null) => {
     const i = project.chapters.findIndex((x) => x.id === id); // order in the novel
-    return i >= 0 ? `ف ${i + 1}` : "—";
+    return i >= 0 ? tr(`ف ${i + 1}`, `Ch. ${i + 1}`) : "—";
   };
   const approvedChars = chars.data?.filter((c) => c.status === "approved") ?? [];
   const approvedTerms = terms.data?.filter((t) => t.status === "approved") ?? [];
@@ -382,13 +411,13 @@ export default function MemoryPage() {
 
   const rowActions = (kind: MemoryKind, entry: { id: number }) => (
     <td className="row-actions">
-      <button className="btn ghost small" title="تعديل" onClick={() => setForm({ kind, entry: entry as never })}>
+      <button className="btn ghost small" title={tr("تعديل", "Edit")} onClick={() => setForm({ kind, entry: entry as never })}>
         <EditIcon />
       </button>
       <button
         className="btn ghost small"
-        title="حذف"
-        onClick={() => confirm("حذف هذا العنصر؟") && remove.mutate({ kind, id: entry.id })}
+        title={tr("حذف", "Delete")}
+        onClick={() => confirm(tr("حذف هذا العنصر؟", "Delete this entry?")) && remove.mutate({ kind, id: entry.id })}
       >
         <TrashIcon />
       </button>
@@ -396,13 +425,13 @@ export default function MemoryPage() {
   );
 
   const TABS: [Tab, string][] = [
-    ["characters", `الشخصيات · ${approvedChars.length}`],
-    ["glossary", `الأماكن والمصطلحات · ${approvedTerms.length}`],
-    ["phrasebook", "التعابير"],
-    ["style", "دليل الأسلوب"],
-    ["summaries", "ملخصات الفصول"],
-    ["suggestions", `الاقتراحات · ${suggCount}`],
-    ["learned", `تعلّمتُ من تعديلاتك · ${learnedCount}`],
+    ["characters", `${tr("الشخصيات", "Characters")} · ${approvedChars.length}`],
+    ["glossary", `${tr("الأماكن والمصطلحات", "Places and terms")} · ${approvedTerms.length}`],
+    ["phrasebook", tr("التعابير", "Phrases")],
+    ["style", tr("دليل الأسلوب", "Style guide")],
+    ["summaries", tr("ملخصات الفصول", "Chapter summaries")],
+    ["suggestions", `${tr("الاقتراحات", "Suggestions")} · ${suggCount}`],
+    ["learned", `${tr("تعلّمتُ من تعديلاتك", "Learned from your edits")} · ${learnedCount}`],
   ];
 
   return (
@@ -413,18 +442,20 @@ export default function MemoryPage() {
             className="breadcrumb"
             value={projectId}
             onChange={(e) => navigate(`/memory/${e.target.value}`)}
-            title="تبديل الرواية"
+            title={tr("تبديل الرواية", "Switch novel")}
           >
             {projects.data!.map((p) => (
               <option key={p.id} value={p.id}>{p.title}</option>
             ))}
           </select>
-          <h1>ذاكرة الرواية</h1>
-          <p className="sub">ما يعرفه المترجم عن هذه الرواية، ويستعمله في كل فصل جديد.</p>
+          <h1>{tr("ذاكرة الرواية", "Novel memory")}</h1>
+          <p className="sub">
+            {tr("ما يعرفه المترجم عن هذه الرواية، ويستعمله في كل فصل جديد.", "What the translator knows about this novel, used in every new chapter.")}
+          </p>
         </div>
         {kindOfTab && (
           <button className="btn primary" onClick={() => setForm({ kind: kindOfTab, entry: null })}>
-            <PlusIcon /> {ADD_LABEL[kindOfTab]}
+            <PlusIcon /> {addLabel(kindOfTab)}
           </button>
         )}
       </div>
@@ -441,15 +472,15 @@ export default function MemoryPage() {
         <div className="table-tools">
           {(kindOfTab === "phrasebook" || kindOfTab === "style") && (
             <select value={scope} onChange={(e) => setScope(e.target.value as Scope)} className="btn small">
-              <option value="project">هذه الرواية</option>
-              <option value="global">عامة لكل الروايات</option>
+              <option value="project">{tr("هذه الرواية", "This novel")}</option>
+              <option value="global">{tr("عامة لكل الروايات", "All novels")}</option>
             </select>
           )}
           <button className="btn small" disabled={!inTauri()} onClick={() => csv(kindOfTab, "import")}>
-            <UploadIcon size={14} /> استيراد CSV
+            <UploadIcon size={14} /> {tr("استيراد CSV", "Import CSV")}
           </button>
           <button className="btn small" disabled={!inTauri()} onClick={() => csv(kindOfTab, "export")}>
-            تصدير CSV
+            {tr("تصدير CSV", "Export CSV")}
           </button>
           {message && <span className="muted">{message}</span>}
         </div>
@@ -462,19 +493,19 @@ export default function MemoryPage() {
               <table className="data">
                 <thead>
                   <tr>
-                    <th>الاسم الأصلي</th>
-                    <th>الترجمة المعتمدة</th>
-                    <th>أسماء وألقاب أخرى</th>
-                    <th>الجنس</th>
-                    <th>الصلة</th>
-                    <th>أول ظهور</th>
+                    <th>{tr("الاسم الأصلي", "Original name")}</th>
+                    <th>{tr("الترجمة المعتمدة", "Approved translation")}</th>
+                    <th>{tr("أسماء وألقاب أخرى", "Other names and titles")}</th>
+                    <th>{tr("الجنس", "Gender")}</th>
+                    <th>{tr("الصلة", "Relation")}</th>
+                    <th>{tr("أول ظهور", "First appears")}</th>
                     <th />
                   </tr>
                 </thead>
                 <tbody>
                   {approvedChars.map((c) => (
                     <tr key={c.id}>
-                      <td className="en ltr" style={{ textAlign: "right" }}>{c.name_en}</td>
+                      <td className="en ltr ui-start">{c.name_en}</td>
                       <td><strong className="ar-display" style={{ fontSize: 17 }}>{c.name_ar}</strong></td>
                       <td>
                         {c.aliases.length
@@ -485,7 +516,7 @@ export default function MemoryPage() {
                             ))
                           : "—"}
                       </td>
-                      <td>{GENDER[c.gender]}</td>
+                      <td>{gender(c.gender)}</td>
                       <td>{c.description || "—"}</td>
                       <td>{chapterNo(c.first_chapter_id)}</td>
                       {rowActions("characters", c)}
@@ -493,7 +524,7 @@ export default function MemoryPage() {
                   ))}
                 </tbody>
               </table>
-              {!approvedChars.length && <div className="empty">لا شخصيات معتمدة بعد.</div>}
+              {!approvedChars.length && <div className="empty">{tr("لا شخصيات معتمدة بعد.", "No approved characters yet.")}</div>}
             </div>
           )}
 
@@ -502,28 +533,28 @@ export default function MemoryPage() {
               <table className="data">
                 <thead>
                   <tr>
-                    <th>المصطلح الأصلي</th>
-                    <th>الترجمة المعتمدة</th>
-                    <th>صيغ أخرى</th>
-                    <th>النوع</th>
-                    <th>ملاحظات</th>
+                    <th>{tr("المصطلح الأصلي", "Original term")}</th>
+                    <th>{tr("الترجمة المعتمدة", "Approved translation")}</th>
+                    <th>{tr("صيغ أخرى", "Other forms")}</th>
+                    <th>{tr("النوع", "Type")}</th>
+                    <th>{tr("ملاحظات", "Notes")}</th>
                     <th />
                   </tr>
                 </thead>
                 <tbody>
                   {approvedTerms.map((t) => (
                     <tr key={t.id}>
-                      <td className="en ltr" style={{ textAlign: "right" }}>{t.term_en}</td>
+                      <td className="en ltr ui-start">{t.term_en}</td>
                       <td><strong className="ar-display" style={{ fontSize: 17 }}>{t.term_ar}</strong></td>
                       <td>{t.aliases.join("، ") || "—"}</td>
-                      <td>{CATEGORY[t.category]}</td>
+                      <td>{category(t.category)}</td>
                       <td>{t.notes || "—"}</td>
                       {rowActions("glossary", t)}
                     </tr>
                   ))}
                 </tbody>
               </table>
-              {!approvedTerms.length && <div className="empty">لا مصطلحات معتمدة بعد.</div>}
+              {!approvedTerms.length && <div className="empty">{tr("لا مصطلحات معتمدة بعد.", "No approved terms yet.")}</div>}
             </div>
           )}
 
@@ -532,28 +563,28 @@ export default function MemoryPage() {
               <table className="data">
                 <thead>
                   <tr>
-                    <th>التعبير</th>
-                    <th>الصيغ</th>
-                    <th>الترجمة المفضّلة</th>
-                    <th>ملاحظات</th>
+                    <th>{tr("التعبير", "Phrase")}</th>
+                    <th>{tr("الصيغ", "Forms")}</th>
+                    <th>{tr("الترجمة المفضّلة", "Preferred translation")}</th>
+                    <th>{tr("ملاحظات", "Notes")}</th>
                     <th />
                   </tr>
                 </thead>
                 <tbody>
                   {phrases.data?.map((p) => (
                     <tr key={p.id}>
-                      <td className="en ltr" style={{ textAlign: "right" }}>{p.phrase_en}</td>
-                      <td className="en ltr" style={{ textAlign: "right", color: "var(--muted)", fontSize: 13 }}>
+                      <td className="en ltr ui-start">{p.phrase_en}</td>
+                      <td className="en ltr ui-start" style={{ color: "var(--muted)", fontSize: 13 }}>
                         {p.variants.join(", ")}
                       </td>
                       <td><strong className="ar-display" style={{ fontSize: 17 }}>{p.phrase_ar}</strong></td>
-                      <td className="ltr" style={{ textAlign: "right", fontSize: 12.5 }}>{p.notes}</td>
+                      <td className="ltr ui-start" style={{ fontSize: 12.5 }}>{p.notes}</td>
                       {rowActions("phrasebook", p)}
                     </tr>
                   ))}
                 </tbody>
               </table>
-              {!phrases.data?.length && <div className="empty">لا تعابير في هذا النطاق.</div>}
+              {!phrases.data?.length && <div className="empty">{tr("لا تعابير في هذا النطاق.", "No phrases in this scope.")}</div>}
             </div>
           )}
 
@@ -570,7 +601,7 @@ export default function MemoryPage() {
                   ))}
                 </tbody>
               </table>
-              {!style.data?.length && <div className="empty">لا قواعد في هذا النطاق.</div>}
+              {!style.data?.length && <div className="empty">{tr("لا قواعد في هذا النطاق.", "No rules in this scope.")}</div>}
             </div>
           )}
 
@@ -582,7 +613,7 @@ export default function MemoryPage() {
         <aside>
           {tab !== "suggestions" && <Suggestions projectId={projectId} compact />}
           <div className="card aside-card">
-            <h4>المصطلحات</h4>
+            <h4>{tr("المصطلحات", "Terms")}</h4>
             {approvedTerms.slice(0, 8).map((t) => (
               <div className="kv" key={t.id}>
                 <span className="en ltr">{t.term_en}</span>
@@ -592,7 +623,7 @@ export default function MemoryPage() {
             {!approvedTerms.length && <span className="muted">—</span>}
           </div>
           <div className="card aside-card">
-            <h4>دليل الأسلوب</h4>
+            <h4>{tr("دليل الأسلوب", "Style guide")}</h4>
             <ul className="rules">
               {[...(styleGlobal.data ?? []), ...(styleProject.data ?? [])].slice(0, 6).map((r) => (
                 <li key={r.id}>{r.rule_ar}</li>
@@ -606,7 +637,7 @@ export default function MemoryPage() {
         <EntryForm
           kind={form.kind}
           entry={form.entry}
-          title={form.entry ? "تعديل" : ADD_LABEL[form.kind]}
+          title={form.entry ? tr("تعديل", "Edit") : addLabel(form.kind)}
           error={saveEntry.error?.message}
           onClose={() => (setForm(null), saveEntry.reset())}
           onSubmit={(body) =>

@@ -8,14 +8,15 @@ import Modal from "../components/Modal";
 import { useToast } from "../components/Toast";
 import { chapters, dateOf, relativeDay, segments } from "../lib/arabic";
 import { isActive, TranslationPill, useTranslations } from "../lib/translations";
+import { tr } from "../i18n";
 
 const COVERS = ["#0e6b62", "#1f3a5f", "#3d2e4a", "#7a4b1e", "#2e5a3a", "#5b2333"];
 export const coverColor = (id: number) => COVERS[(id - 1) % COVERS.length];
 
 const STATUS: Record<ProjectSummary["status"], { label: string; cls: string }> = {
-  active: { label: "قيد العمل", cls: "green" },
-  paused: { label: "متوقف", cls: "" },
-  new: { label: "جديد", cls: "amber" },
+  active: { get label() { return tr("قيد العمل", "Active"); }, cls: "green" },
+  paused: { get label() { return tr("متوقف", "Paused"); }, cls: "" },
+  new: { get label() { return tr("جديد", "New"); }, cls: "amber" },
 };
 
 export function useProjects() {
@@ -29,18 +30,19 @@ function byline(p: { original_title: string; author: string }) {
 /** Card footer. Chapter titles may be English: <bdi> keeps them from scrambling the Arabic. */
 function footer(p: ProjectSummary): React.ReactNode {
   const total = p.chapters_total;
-  if (p.status === "new") return total ? `${chapters(total)} · لم تبدأ بعد` : "لا فصول بعد";
+  if (p.status === "new")
+    return total ? `${chapters(total)} · ${tr("لم تبدأ بعد", "not started")}` : tr("لا فصول بعد", "No chapters yet");
   const next = p.chapters.find((c) => !c.approved);
   if (p.status === "paused")
     return (
       <>
-        {p.chapters_approved} من {total} معتمد
-        {next && <> · التالي: <bdi>{next.title}</bdi></>}
+        {tr(`${p.chapters_approved} من ${total} معتمد`, `${p.chapters_approved} of ${total} approved`)}
+        {next && <> · {tr("التالي:", "Next:")} <bdi>{next.title}</bdi></>}
       </>
     );
   return (
     <>
-      {next && <><bdi>{next.title}</bdi> قيد المراجعة · </>}
+      {next && <><bdi>{next.title}</bdi> {tr("قيد المراجعة", "in review")} · </>}
       {chapters(total)}
     </>
   );
@@ -53,16 +55,20 @@ function ContinueCard({ info, onOpen }: { info: ContinueInfo; onOpen: () => void
         {info.project_title}
       </div>
       <div className="info">
-        <div className="eyebrow">تابع من حيث توقفت</div>
+        <div className="eyebrow">{tr("تابع من حيث توقفت", "Continue where you left off")}</div>
         <div className="title">{info.project_title}</div>
-        {byline(info) && <div className="byline ltr" style={{ textAlign: "right" }}>{byline(info)}</div>}
+        {byline(info) && <div className="byline ltr ui-start">{byline(info)}</div>}
         <div className="meta">
-          <bdi>{info.chapter_title}</bdi> · اعتمدتَ {info.segments_approved} من {segments(info.segments_total)} ·
-          آخر جلسة {relativeDay(info.at)}
+          <bdi>{info.chapter_title}</bdi> ·{" "}
+          {tr(
+            `اعتمدتَ ${info.segments_approved} من ${segments(info.segments_total)}`,
+            `${info.segments_approved} of ${segments(info.segments_total)} approved`,
+          )}{" "}
+          · {tr("آخر جلسة", "last session")} {relativeDay(info.at)}
         </div>
       </div>
       <button className="btn primary" onClick={onOpen}>
-        متابعة الترجمة
+        {tr("متابعة الترجمة", "Continue translating")}
       </button>
     </div>
   );
@@ -102,14 +108,14 @@ function ProjectCard({
               <span className={`pill ${STATUS[p.status].cls}`}>{STATUS[p.status].label}</span>
             </TranslationPill>
           </div>
-          <div className="byline ltr">{byline(p) || " "}</div>
+          <div className="byline ltr ui-start">{byline(p) || " "}</div>
           <div className={`bar ${running ? "translating" : ""}`}>
             <div style={{ width: `${Math.round(shown * 100)}%` }} />
           </div>
           <div className="meta">
             {running?.state === "running" ? (
               <>
-                يُترجم الآن: <bdi>{running.chapter_title}</bdi>
+                {tr("يُترجم الآن:", "Translating now:")} <bdi>{running.chapter_title}</bdi>
               </>
             ) : (
               footer(p)
@@ -120,30 +126,35 @@ function ProjectCard({
       {confirming ? (
         <div className="pcard-confirm">
           <strong>
-            حذف «<bdi>{p.title}</bdi>»؟
+            {tr("حذف", "Delete")} «<bdi>{p.title}</bdi>»{tr("؟", "?")}
           </strong>
-          <span>يُنقل المشروع وفصوله إلى سلة المحذوفات، ويمكنك استعادته خلال 30 يوماً.</span>
+          <span>
+            {tr(
+              "يُنقل المشروع وفصوله إلى سلة المحذوفات، ويمكنك استعادته خلال 30 يوماً.",
+              "The project and its chapters go to the trash; you can restore it within 30 days.",
+            )}
+          </span>
           <div className="toolbar" style={{ justifyContent: "center" }}>
             <button className="btn small danger" disabled={deleting} onClick={onDelete}>
-              حذف
+              {tr("حذف", "Delete")}
             </button>
             <button className="btn small" onClick={() => setConfirming(false)}>
-              إلغاء
+              {tr("إلغاء", "Cancel")}
             </button>
           </div>
         </div>
       ) : (
         <div className="pcard-actions">
-          <button className="btn small" title="تعديل المشروع" aria-label="تعديل المشروع" onClick={onEdit}>
-            <EditIcon /> تعديل
+          <button className="btn small" title={tr("تعديل المشروع", "Edit project")} aria-label={tr("تعديل المشروع", "Edit project")} onClick={onEdit}>
+            <EditIcon /> {tr("تعديل", "Edit")}
           </button>
           <button
             className="btn small icon-danger"
-            title="حذف المشروع"
-            aria-label="حذف المشروع"
+            title={tr("حذف المشروع", "Delete project")}
+            aria-label={tr("حذف المشروع", "Delete project")}
             onClick={() => setConfirming(true)}
           >
-            <TrashIcon /> حذف
+            <TrashIcon /> {tr("حذف", "Delete")}
           </button>
         </div>
       )}
@@ -169,26 +180,26 @@ function ProjectDialog({ project, onClose }: { project?: ProjectSummary; onClose
     },
   });
   return (
-    <Modal title={project ? "تعديل المشروع" : "مشروع جديد"} onClose={onClose}>
+    <Modal title={project ? tr("تعديل المشروع", "Edit project") : tr("مشروع جديد", "New project")} onClose={onClose}>
       <div className="field">
-        <label>العنوان بالعربية</label>
+        <label>{tr("العنوان بالعربية", "Title in Arabic")}</label>
         <input value={title} onChange={(e) => setTitle(e.target.value)} autoFocus />
       </div>
       <div className="field">
-        <label>العنوان الأصلي</label>
+        <label>{tr("العنوان الأصلي", "Original title")}</label>
         <input className="ltr" value={original} onChange={(e) => setOriginal(e.target.value)} />
       </div>
       <div className="field">
-        <label>المؤلف</label>
+        <label>{tr("المؤلف", "Author")}</label>
         <input className="ltr" value={author} onChange={(e) => setAuthor(e.target.value)} />
       </div>
       {save.error && <div className="error-box">{save.error.message}</div>}
       <div className="buttons">
         <button className="btn primary" disabled={!title.trim() || save.isPending} onClick={() => save.mutate()}>
-          {project ? "حفظ" : "إنشاء"}
+          {project ? tr("حفظ", "Save") : tr("إنشاء", "Create")}
         </button>
         <button className="btn" onClick={onClose}>
-          إلغاء
+          {tr("إلغاء", "Cancel")}
         </button>
       </div>
     </Modal>
@@ -207,28 +218,32 @@ function ProjectTrashDialog({ onClose }: { onClose: () => void }) {
     },
   });
   return (
-    <Modal title="المشاريع المحذوفة" onClose={onClose}>
-      {trash.data?.length === 0 && <p className="muted">لا مشاريع محذوفة.</p>}
+    <Modal title={tr("المشاريع المحذوفة", "Deleted projects")} onClose={onClose}>
+      {trash.data?.length === 0 && <p className="muted">{tr("لا مشاريع محذوفة.", "No deleted projects.")}</p>}
       {trash.data?.map((t) => (
         <div key={t.id} className="kv" style={{ alignItems: "center", padding: "10px 0" }}>
           <div>
             <bdi style={{ fontWeight: 600 }}>{t.title}</bdi>
             <div className="muted" style={{ fontSize: 12 }}>
-              {chapters(t.chapters)} · حُذف في {dateOf(t.deleted_at)} · يُفرَّغ بعد {t.days_left} يوماً
+              {chapters(t.chapters)} · {tr("حُذف في", "deleted on")} {dateOf(t.deleted_at)} ·{" "}
+              {tr(`يُفرَّغ بعد ${t.days_left} يوماً`, `emptied in ${t.days_left} days`)}
             </div>
           </div>
           <button className="btn small" onClick={() => restore.mutate(t.id)} disabled={restore.isPending}>
-            استعادة
+            {tr("استعادة", "Restore")}
           </button>
         </div>
       ))}
       {restore.error && <div className="error-box">{restore.error.message}</div>}
       <p className="muted" style={{ fontSize: 12 }}>
-        بعد 30 يوماً يخرج المشروع من السلة نهائياً، ويبقى سجلّ تعديلاته محفوظاً للتعلّم.
+        {tr(
+          "بعد 30 يوماً يخرج المشروع من السلة نهائياً، ويبقى سجلّ تعديلاته محفوظاً للتعلّم.",
+          "After 30 days the project leaves the trash for good; its edit history is kept for learning.",
+        )}
       </p>
       <div className="buttons">
         <button className="btn" onClick={onClose}>
-          إغلاق
+          {tr("إغلاق", "Close")}
         </button>
       </div>
     </Modal>
@@ -254,8 +269,8 @@ export default function ProjectsPage() {
     onSuccess: (_x, p) => {
       refresh();
       toast({
-        message: `نُقل «${p.title}» إلى سلة المحذوفات`,
-        action: { label: "تراجع", run: () => post(`/projects/${p.id}/restore`).then(refresh) },
+        message: tr(`نُقل «${p.title}» إلى سلة المحذوفات`, `“${p.title}” moved to the trash`),
+        action: { label: tr("تراجع", "Undo"), run: () => post(`/projects/${p.id}/restore`).then(refresh) },
       });
     },
   });
@@ -273,19 +288,21 @@ export default function ProjectsPage() {
     <div className="page">
       <div className="page-head">
         <div>
-          <h1>مشاريع الترجمة</h1>
-          <p className="sub">لكل رواية مشروع مستقل بذاكرته وقاموسه ودليل أسلوبه.</p>
+          <h1>{tr("مشاريع الترجمة", "Translation projects")}</h1>
+          <p className="sub">
+            {tr("لكل رواية مشروع مستقل بذاكرته وقاموسه ودليل أسلوبه.", "Each novel has its own project with its memory, glossary and style guide.")}
+          </p>
         </div>
         <div className="toolbar">
           <label className="search">
             <SearchIcon />
-            <input placeholder="ابحث عن رواية..." value={query} onChange={(e) => setQuery(e.target.value)} />
+            <input placeholder={tr("ابحث عن رواية...", "Search for a novel...")} value={query} onChange={(e) => setQuery(e.target.value)} />
           </label>
           <button className="btn" onClick={() => setDialog("import")} disabled={!projects.data?.length}>
-            <UploadIcon /> استيراد فصول
+            <UploadIcon /> {tr("استيراد فصول", "Import chapters")}
           </button>
           <button className="btn primary" onClick={() => setDialog("new")}>
-            <PlusIcon /> مشروع جديد
+            <PlusIcon /> {tr("مشروع جديد", "New project")}
           </button>
         </div>
       </div>
@@ -305,7 +322,7 @@ export default function ProjectsPage() {
         />
       )}
 
-      <h2>كل المشاريع</h2>
+      <h2>{tr("كل المشاريع", "All projects")}</h2>
       <div className="grid">
         {list.map((p) => (
           <ProjectCard
@@ -319,16 +336,16 @@ export default function ProjectsPage() {
         ))}
         <button className="newcard" onClick={() => setDialog("new")}>
           <span className="plus">+</span>
-          <strong>إنشاء مشروع جديد</strong>
-          <span>استورد ملف TXT أو DOCX أو صورة</span>
+          <strong>{tr("إنشاء مشروع جديد", "Create a new project")}</strong>
+          <span>{tr("استورد ملف TXT أو DOCX أو صورة", "Import a TXT or DOCX file or an image")}</span>
         </button>
       </div>
 
       {remove.error && <div className="error-box" style={{ marginTop: 16 }}>{remove.error.message}</div>}
       <p className="muted" style={{ marginTop: 16, fontSize: 13 }}>
-        المشاريع المحذوفة تبقى 30 يوماً في{" "}
+        {tr("المشاريع المحذوفة تبقى 30 يوماً في", "Deleted projects stay for 30 days in the")}{" "}
         <button className="linklike inline" onClick={() => setDialog("trash")}>
-          سلة المحذوفات
+          {tr("سلة المحذوفات", "trash")}
         </button>
         .
       </p>

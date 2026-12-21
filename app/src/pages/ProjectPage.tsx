@@ -11,6 +11,7 @@ import EditRateChart from "./learning/EditRateChart";
 import SearchResultsList from "./search/SearchResults";
 import { isActive, TranslationPill, useTranslations } from "../lib/translations";
 import { useProjects } from "./ProjectsPage";
+import { tr } from "../i18n";
 
 export function useChapterRows(projectId: number) {
   return useQuery({
@@ -22,12 +23,12 @@ export function useChapterRows(projectId: number) {
 /** Status pill of a chapter (screen 4). */
 function status(r: ChapterRow): { label: string; cls: string } {
   const n = (k: keyof ChapterRow["counts"]) => r.counts[k] ?? 0;
-  if (!r.total) return { label: "فارغ", cls: "white" };
-  if (n("failed")) return { label: "فيه أخطاء", cls: "red" };
-  if (n("approved") === r.total) return { label: "معتمد", cls: "green" };
-  if (n("pending") === r.total) return { label: "لم يُترجم", cls: "white" };
-  if (n("approved") || n("edited")) return { label: "قيد المراجعة", cls: "amber" };
-  return { label: "مسودة آلية", cls: "" };
+  if (!r.total) return { label: tr("فارغ", "Empty"), cls: "white" };
+  if (n("failed")) return { label: tr("فيه أخطاء", "Has errors"), cls: "red" };
+  if (n("approved") === r.total) return { label: tr("معتمد", "Approved"), cls: "green" };
+  if (n("pending") === r.total) return { label: tr("لم يُترجم", "Not translated"), cls: "white" };
+  if (n("approved") || n("edited")) return { label: tr("قيد المراجعة", "In review"), cls: "amber" };
+  return { label: tr("مسودة آلية", "Machine draft"), cls: "" };
 }
 
 function TrashDialog({ projectId, onClose }: { projectId: number; onClose: () => void }) {
@@ -45,27 +46,31 @@ function TrashDialog({ projectId, onClose }: { projectId: number; onClose: () =>
     },
   });
   return (
-    <Modal title="سلة المحذوفات" onClose={onClose}>
-      {trash.data?.length === 0 && <p className="muted">السلة فارغة.</p>}
+    <Modal title={tr("سلة المحذوفات", "Trash")} onClose={onClose}>
+      {trash.data?.length === 0 && <p className="muted">{tr("السلة فارغة.", "The trash is empty.")}</p>}
       {trash.data?.map((t) => (
         <div key={t.id} className="kv" style={{ alignItems: "center", padding: "10px 0" }}>
           <div>
             <bdi style={{ fontWeight: 600 }}>{t.title}</bdi>
             <div className="muted" style={{ fontSize: 12 }}>
-              حُذف في {dateOf(t.deleted_at)} · يُفرَّغ بعد {t.days_left} يوماً
+              {tr("حُذف في", "deleted on")} {dateOf(t.deleted_at)} ·{" "}
+              {tr(`يُفرَّغ بعد ${t.days_left} يوماً`, `emptied in ${t.days_left} days`)}
             </div>
           </div>
           <button className="btn small" onClick={() => restore.mutate(t.id)} disabled={restore.isPending}>
-            استعادة
+            {tr("استعادة", "Restore")}
           </button>
         </div>
       ))}
       <p className="muted" style={{ fontSize: 12 }}>
-        بعد 30 يوماً يخرج الفصل من السلة نهائياً، ويبقى سجلّ تعديلاته محفوظاً للتعلّم.
+        {tr(
+          "بعد 30 يوماً يخرج الفصل من السلة نهائياً، ويبقى سجلّ تعديلاته محفوظاً للتعلّم.",
+          "After 30 days the chapter leaves the trash for good; its edit history is kept for learning.",
+        )}
       </p>
       <div className="buttons">
         <button className="btn" onClick={onClose}>
-          إغلاق
+          {tr("إغلاق", "Close")}
         </button>
       </div>
     </Modal>
@@ -102,13 +107,13 @@ export default function ProjectPage() {
       setConfirming(null);
       refresh();
       toast({
-        message: `نُقل «${r.title}» إلى سلة المحذوفات`,
-        action: { label: "تراجع", run: () => post(`/chapters/${r.id}/restore`).then(refresh) },
+        message: tr(`نُقل «${r.title}» إلى سلة المحذوفات`, `“${r.title}” moved to the trash`),
+        action: { label: tr("تراجع", "Undo"), run: () => post(`/chapters/${r.id}/restore`).then(refresh) },
       });
     },
   });
 
-  if (!project) return <div className="empty">{projects.isLoading ? "…" : "المشروع غير موجود."}</div>;
+  if (!project) return <div className="empty">{projects.isLoading ? "…" : tr("المشروع غير موجود.", "Project not found.")}</div>;
   const list = rows.data ?? [];
   const approved = list.filter((r) => r.total && (r.counts.approved ?? 0) === r.total).length;
   const lastChange = list.map((r) => r.updated_at ?? r.created_at).sort().pop();
@@ -137,9 +142,14 @@ export default function ProjectPage() {
         added += 1;
       }
       setPicked(new Set());
-      if (added > 1) toast({ message: `أُضيف ${added} فصول إلى قائمة الترجمة؛ تُترجم واحداً بعد الآخر.` });
+      if (added > 1) toast({
+          message: tr(
+            `أُضيف ${added} فصول إلى قائمة الترجمة؛ تُترجم واحداً بعد الآخر.`,
+            `${added} chapters added to the translation queue; they are translated one after another.`,
+          ),
+        });
     } catch (err) {
-      setQueueError(`تعذّر بدء الترجمة: ${(err as Error).message}`);
+      setQueueError(tr(`تعذّر بدء الترجمة: ${(err as Error).message}`, `Could not start the translation: ${(err as Error).message}`));
     } finally {
       setQueueing(false);
       qc.invalidateQueries({ queryKey: ["translations"] });
@@ -154,33 +164,34 @@ export default function ProjectPage() {
   return (
     <div className="page">
       <nav className="crumbs">
-        <Link to="/">المشاريع</Link> › <span>{project.title}</span>
+        <Link to="/">{tr("المشاريع", "Projects")}</Link> › <span>{project.title}</span>
       </nav>
       <div className="page-head" style={{ marginTop: 14 }}>
         <div>
           <h1 className="ar-display" style={{ fontSize: 36 }}>{project.title}</h1>
-          {byline && <div className="byline ltr" style={{ textAlign: "right" }}>{byline}</div>}
+          {byline && <div className="byline ltr ui-start">{byline}</div>}
           <p className="sub" style={{ marginTop: 6 }}>
-            {chaptersLabel(list.length)} · {approved === 1 ? "فصل واحد معتمد" : `${approved} معتمدة`}
-            {lastChange && <> · آخر تعديل {relativeDay(lastChange)}</>}
+            {chaptersLabel(list.length)} ·{" "}
+            {approved === 1 ? tr("فصل واحد معتمد", "1 approved") : tr(`${approved} معتمدة`, `${approved} approved`)}
+            {lastChange && <> · {tr("آخر تعديل", "last edit")} {relativeDay(lastChange)}</>}
           </p>
         </div>
         <div className="toolbar" style={{ alignSelf: "flex-end" }}>
           <label className="search">
             <SearchIcon size={14} />
             <input
-              placeholder="ابحث في النص الإنجليزي أو الترجمة"
+              placeholder={tr("ابحث في النص الإنجليزي أو الترجمة", "Search the English text or the translation")}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => e.key === "Escape" && setQuery("")}
             />
           </label>
-          <Link to={`/memory/${project.id}`} className="btn">ذاكرة الرواية</Link>
+          <Link to={`/memory/${project.id}`} className="btn">{tr("ذاكرة الرواية", "Novel memory")}</Link>
           <button className="btn" disabled={!list.length} onClick={() => setShowExport(true)}>
-            تصدير
+            {tr("تصدير", "Export")}
           </button>
           <Link to={`/projects/${project.id}/chapters/new`} className="btn primary">
-            <PlusIcon /> إضافة فصل
+            <PlusIcon /> {tr("إضافة فصل", "Add chapter")}
           </Link>
         </div>
       </div>
@@ -196,26 +207,29 @@ export default function ProjectPage() {
           {pickedIds.length > 0 ? (
             <>
               <button className="btn primary" disabled={queueing} onClick={() => queue(pickedIds)}>
-                <RefreshIcon /> ترجمة الفصول المحددة ({pickedIds.length})
+                <RefreshIcon /> {tr("ترجمة الفصول المحددة", "Translate selected chapters")} ({pickedIds.length})
               </button>
               <button className="btn" onClick={() => setPicked(new Set())}>
-                إلغاء التحديد
+                {tr("إلغاء التحديد", "Clear selection")}
               </button>
             </>
           ) : (
             canQueue.length > 0 && (
               <button className="btn primary" disabled={queueing} onClick={() => queue(canQueue.map((r) => r.id))}>
-                <RefreshIcon /> ترجمة كل الفصول غير المترجمة ({canQueue.length})
+                <RefreshIcon /> {tr("ترجمة كل الفصول غير المترجمة", "Translate all untranslated chapters")} ({canQueue.length})
               </button>
             )
           )}
           {running.length > 0 && (
             <button className="btn" onClick={() => stop(running.map((r) => r.id))}>
-              إيقاف الترجمة ({running.length})
+              {tr("إيقاف الترجمة", "Stop translation")} ({running.length})
             </button>
           )}
           <span className="muted" style={{ fontSize: 12.5 }}>
-            حدّد فصولاً بالمربعات، أو ترجم فصلاً واحداً من زرّه. تُترجم الفصول واحداً بعد الآخر.
+            {tr(
+              "حدّد فصولاً بالمربعات، أو ترجم فصلاً واحداً من زرّه. تُترجم الفصول واحداً بعد الآخر.",
+              "Select chapters with the boxes, or translate one chapter with its button. Chapters are translated one after another.",
+            )}
           </span>
         </div>
       )}
@@ -228,19 +242,19 @@ export default function ProjectPage() {
               <th style={{ width: 36 }}>
                 <input
                   type="checkbox"
-                  aria-label="تحديد كل الفصول غير المترجمة"
-                  title="تحديد كل الفصول غير المترجمة"
+                  aria-label={tr("تحديد كل الفصول غير المترجمة", "Select all untranslated chapters")}
+                  title={tr("تحديد كل الفصول غير المترجمة", "Select all untranslated chapters")}
                   disabled={!canQueue.length}
                   checked={canQueue.length > 0 && pickedIds.length === canQueue.length}
                   onChange={(e) => setPicked(new Set(e.target.checked ? canQueue.map((r) => r.id) : []))}
                 />
               </th>
               <th style={{ width: 44 }}>#</th>
-              <th>الفصل</th>
-              <th>المصدر</th>
-              <th>المقاطع</th>
-              <th>الحالة</th>
-              <th>تاريخ الإضافة</th>
+              <th>{tr("الفصل", "Chapter")}</th>
+              <th>{tr("المصدر", "Source")}</th>
+              <th>{tr("المقاطع", "Sections")}</th>
+              <th>{tr("الحالة", "Status")}</th>
+              <th>{tr("تاريخ الإضافة", "Added")}</th>
               <th />
             </tr>
           </thead>
@@ -252,7 +266,7 @@ export default function ProjectPage() {
                   <td>
                     <input
                       type="checkbox"
-                      aria-label={`تحديد ${r.title}`}
+                      aria-label={tr(`تحديد ${r.title}`, `Select ${r.title}`)}
                       disabled={!untranslated(r) || !!activeJob(r.id)}
                       checked={picked.has(r.id) && !activeJob(r.id)}
                       onChange={() => toggle(r.id)}
@@ -272,43 +286,43 @@ export default function ProjectPage() {
                     </TranslationPill>
                   </td>
                   <td>{dateOf(r.created_at)}</td>
-                  <td style={{ textAlign: "left", whiteSpace: "nowrap" }}>
+                  <td style={{ textAlign: "end", whiteSpace: "nowrap" }}>
                     {confirming === r.id ? (
                       <span className="confirm-inline">
-                        حذف الفصل؟
+                        {tr("حذف الفصل؟", "Delete the chapter?")}
                         <button
                           className="btn small danger"
                           disabled={remove.isPending}
                           onClick={() => remove.mutate(r)}
                         >
-                          حذف
+                          {tr("حذف", "Delete")}
                         </button>
                         <button className="btn small" onClick={() => setConfirming(null)}>
-                          إلغاء
+                          {tr("إلغاء", "Cancel")}
                         </button>
                       </span>
                     ) : (
                       <span className="toolbar" style={{ justifyContent: "flex-end", gap: 6 }}>
                         {activeJob(r.id) ? (
                           <button className="btn small" onClick={() => stop([r.id])}>
-                            إيقاف
+                            {tr("إيقاف", "Stop")}
                           </button>
                         ) : (
                           untranslated(r) > 0 && (
                             <button
                               className="btn small primary"
                               disabled={queueing}
-                              title={`ترجمة ${untranslated(r)} مقطعاً`}
+                              title={tr(`ترجمة ${untranslated(r)} مقطعاً`, `Translate ${untranslated(r)} sections`)}
                               onClick={() => queue([r.id])}
                             >
-                              ترجمة
+                              {tr("ترجمة", "Translate")}
                             </button>
                           )
                         )}
                         <button className="btn small" onClick={() => openChapter(r.id)}>
-                          فتح
+                          {tr("فتح", "Open")}
                         </button>
-                        <button className="btn small icon-danger" title="حذف الفصل" onClick={() => setConfirming(r.id)}>
+                        <button className="btn small icon-danger" title={tr("حذف الفصل", "Delete chapter")} onClick={() => setConfirming(r.id)}>
                           <TrashIcon />
                         </button>
                       </span>
@@ -320,7 +334,7 @@ export default function ProjectPage() {
           </tbody>
         </table>
         {rows.isSuccess && !list.length && (
-          <div className="empty">لا فصول بعد. ابدأ بـ«إضافة فصل».</div>
+          <div className="empty">{tr("لا فصول بعد. ابدأ بـ«إضافة فصل».", "No chapters yet. Start with “Add chapter”.")}</div>
         )}
       </div>
       {remove.error && <div className="error-box">{remove.error.message}</div>}
@@ -330,9 +344,12 @@ export default function ProjectPage() {
       </div>
 
       <p className="muted" style={{ marginTop: 16, fontSize: 13 }}>
-        اضغط على اسم الفصل لفتحه في المحرر. الفصول المحذوفة تبقى 30 يوماً في{" "}
+        {tr(
+          "اضغط على اسم الفصل لفتحه في المحرر. الفصول المحذوفة تبقى 30 يوماً في",
+          "Click a chapter’s name to open it in the editor. Deleted chapters stay for 30 days in the",
+        )}{" "}
         <button className="linklike inline" onClick={() => setShowTrash(true)}>
-          سلة المحذوفات
+          {tr("سلة المحذوفات", "trash")}
         </button>
         .
       </p>
@@ -344,7 +361,7 @@ export default function ProjectPage() {
           onClose={() => setShowExport(false)}
           onDone={(report) => {
             setShowExport(false);
-            toast({ message: `صُدِّر إلى ${report.path}` });
+            toast({ message: tr(`صُدِّر إلى ${report.path}`, `Exported to ${report.path}`) });
           }}
         />
       )}

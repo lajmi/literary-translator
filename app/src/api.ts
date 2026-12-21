@@ -1,5 +1,6 @@
 /** Typed client for the engine HTTP API (see engine/src/engine/api*.py). */
 import { apiBase } from "./config";
+import { tr } from "./i18n";
 
 export class ApiError extends Error {
   constructor(
@@ -17,13 +18,29 @@ export function isOffline(err: unknown): boolean {
 
 /** Engine messages a person can act on, in the language of the interface. */
 export function friendly(detail: string): string {
-  if (/Cannot reach Ollama/i.test(detail)) return "Ollama لا يعمل. شغّله ثم أعد المحاولة (النماذج والإعدادات ← النماذج).";
+  if (/Cannot reach Ollama/i.test(detail))
+    return tr(
+      "Ollama لا يعمل. شغّله ثم أعد المحاولة (النماذج والإعدادات ← النماذج).",
+      "Ollama is not running. Start it and try again (Models & settings → Models).",
+    );
   const missing = /Model '([^']+)' is not available/.exec(detail);
-  if (missing) return `النموذج ${missing[1]} غير مثبّت. نزّله من: النماذج والإعدادات ← النماذج.`;
-  if (/runs on a remote server/i.test(detail)) return "هذا النموذج يعمل على خادم بعيد، ولا يُسمح إلا بالنماذج المحلية.";
+  if (missing)
+    return tr(
+      `النموذج ${missing[1]} غير مثبّت. نزّله من: النماذج والإعدادات ← النماذج.`,
+      `The model ${missing[1]} is not installed. Download it from Models & settings → Models.`,
+    );
+  if (/runs on a remote server/i.test(detail))
+    return tr(
+      "هذا النموذج يعمل على خادم بعيد، ولا يُسمح إلا بالنماذج المحلية.",
+      "This model runs on a remote server; only local models are allowed.",
+    );
   const busy = /^busy:/.test(detail);
-  if (busy) return "هناك ترجمة أو استيراد قيد التنفيذ؛ انتظر حتى ينتهي.";
-  if (/newer version of the app/i.test(detail)) return "هذه المكتبة كتبها إصدار أحدث من التطبيق. حدّث التطبيق لفتحها.";
+  if (busy) return tr("هناك ترجمة أو استيراد قيد التنفيذ؛ انتظر حتى ينتهي.", "A translation or import is running; wait until it finishes.");
+  if (/newer version of the app/i.test(detail))
+    return tr(
+      "هذه المكتبة كتبها إصدار أحدث من التطبيق. حدّث التطبيق لفتحها.",
+      "This library was written by a newer version of the app. Update the app to open it.",
+    );
   return detail;
 }
 

@@ -26,6 +26,7 @@ import SegmentRow from "./editor/SegmentRow";
 import SidePanel from "./editor/SidePanel";
 import SearchResultsList, { MIN_QUERY } from "./search/SearchResults";
 import { useProjects } from "./ProjectsPage";
+import { tr } from "../i18n";
 
 /** /editor without ids: open the last edited chapter, else the first project. */
 export function EditorIndex() {
@@ -40,7 +41,12 @@ export function EditorIndex() {
       />
     );
   const p = projects.data?.[0];
-  if (!p) return <div className="empty">لا مشاريع بعد. أنشئ مشروعاً واستورد فصلاً من صفحة المشاريع.</div>;
+  if (!p)
+    return (
+      <div className="empty">
+        {tr("لا مشاريع بعد. أنشئ مشروعاً واستورد فصلاً من صفحة المشاريع.", "No projects yet. Create a project and import a chapter from the Projects page.")}
+      </div>
+    );
   return <Navigate to={p.chapters[0] ? `/editor/${p.id}/${p.chapters[0].id}` : "/"} replace />;
 }
 
@@ -70,7 +76,7 @@ function ChapterColumn({ project, chapterId }: { project?: ProjectSummary; chapt
   const jobs = useTranslations();
   return (
     <aside className="chapters">
-      <Link to={project ? `/projects/${project.id}` : "/"} className="ptitle" style={{ color: "inherit", textDecoration: "none" }} title="جدول الفصول">
+      <Link to={project ? `/projects/${project.id}` : "/"} className="ptitle" style={{ color: "inherit", textDecoration: "none" }} title={tr("جدول الفصول", "Chapter table")}>
         {project?.title ?? "…"}
       </Link>
       <div className="muted" style={{ fontSize: 12, padding: "2px 6px" }}>
@@ -79,14 +85,14 @@ function ChapterColumn({ project, chapterId }: { project?: ProjectSummary; chapt
       <label className="search">
         <SearchIcon size={14} />
         <input
-          placeholder="بحث في الفصول والنص"
+          placeholder={tr("بحث في الفصول والنص", "Search chapters and text")}
           value={q}
           onChange={(e) => setQ(e.target.value)}
           onKeyDown={(e) => e.key === "Escape" && setQ("")}
         />
       </label>
       {project && <SearchResultsList projectId={project.id} query={q} compact />}
-      {q.trim().length >= MIN_QUERY && list.length > 0 && <div className="search-summary muted">فصول</div>}
+      {q.trim().length >= MIN_QUERY && list.length > 0 && <div className="search-summary muted">{tr("فصول", "Chapters")}</div>}
       <div className="chapter-list">
         {list.map((c) => {
           const translated = c.total - (c.counts.pending ?? 0) - (c.counts.failed ?? 0);
@@ -99,12 +105,12 @@ function ChapterColumn({ project, chapterId }: { project?: ProjectSummary; chapt
             >
               <span dir="auto">{c.title}</span>
               {job ? (
-                <span className="count translating-count" title="يُترجم الآن">
+                <span className="count translating-count" title={tr("يُترجم الآن", "Translating now")}>
                   <span className="spinner" aria-hidden />
-                  {job.state === "queued" ? "ينتظر" : `${job.done + job.failed}/${job.total}`}
+                  {job.state === "queued" ? tr("ينتظر", "Queued") : `${job.done + job.failed}/${job.total}`}
                 </span>
               ) : (
-                <span className="count">{translated ? `${c.counts.approved ?? 0}/${c.total}` : "لم يُترجم"}</span>
+                <span className="count">{translated ? `${c.counts.approved ?? 0}/${c.total}` : tr("لم يُترجم", "Not translated")}</span>
               )}
             </button>
           );
@@ -257,9 +263,9 @@ export default function EditorPage() {
       refreshAll();
       qc.invalidateQueries({ queryKey: ["chapters", projectId] });
       toast({
-        message: "حُذف المقطع",
+        message: tr("حُذف المقطع", "Section deleted"),
         action: {
-          label: "تراجع",
+          label: tr("تراجع", "Undo"),
           run: () =>
             post<Segment>(`/segments/${seg.id}/restore`).then((restored) => {
               setSelected(restored.id);
@@ -307,14 +313,18 @@ export default function EditorPage() {
   if (!chapterId) {
     const first = project?.chapters[0];
     if (first) return <Navigate to={`/editor/${projectId}/${first.id}`} replace />;
-    return <div className="empty">لا فصول في هذا المشروع بعد. استورد فصلاً من صفحة المشاريع.</div>;
+    return (
+      <div className="empty">
+        {tr("لا فصول في هذا المشروع بعد. استورد فصلاً من صفحة المشاريع.", "No chapters in this project yet. Import a chapter from the Projects page.")}
+      </div>
+    );
   }
 
   const pendingCount = segments.filter((s) => s.status === "pending" || s.status === "failed").length;
   const insertHere = (after: number | null) => (
     <div className="insert-here">
       <button onClick={() => (setAdding({ after }), addSegment.reset())}>
-        <PlusIcon size={13} /> إدراج مقطع هنا
+        <PlusIcon size={13} /> {tr("إدراج مقطع هنا", "Insert a section here")}
       </button>
     </div>
   );
@@ -328,11 +338,18 @@ export default function EditorPage() {
     />
   );
   const engineDown = saver.offline || chapter.error != null;
-  const count = `${segments.length} ${segments.length === 1 ? "مقطع" : segments.length <= 10 ? "مقاطع" : "مقطعاً"}`;
+  const count = tr(
+    `${segments.length} ${segments.length === 1 ? "مقطع" : segments.length <= 10 ? "مقاطع" : "مقطعاً"}`,
+    `${segments.length} ${segments.length === 1 ? "section" : "sections"}`,
+  );
   const saveChip = saver.pendingCount ? (
-    <span className="chip warn">{count} · غير محفوظ ({saver.pendingCount})</span>
+    <span className="chip warn">
+      {count} · {tr("غير محفوظ", "unsaved")} ({saver.pendingCount})
+    </span>
   ) : (
-    <span className="chip">{count} · حُفظ تلقائياً</span>
+    <span className="chip">
+      {count} · {tr("حُفظ تلقائياً", "saved automatically")}
+    </span>
   );
 
   return (
@@ -341,17 +358,20 @@ export default function EditorPage() {
       <section className="workspace">
         {engineDown && (
           <div className="offline-banner">
-            المحرّك غير متاح. تعديلاتك محفوظة على هذا الجهاز وستُرسل تلقائياً عند عودته.
+            {tr(
+              "المحرّك غير متاح. تعديلاتك محفوظة على هذا الجهاز وستُرسل تلقائياً عند عودته.",
+              "The engine is unavailable. Your edits are kept on this computer and will be sent automatically when it is back.",
+            )}
           </div>
         )}
         {chapter.data?.reference === "pending" && (
           <div className="info-banner">
-            أضفتَ ترجمتك لهذا الفصل ولم تعتمدها بعد.{" "}
-            <Link to={`/align/${projectId}/${chapterId}`}>راجع مطابقة الفقرات واعتمدها</Link>
+            {tr("أضفتَ ترجمتك لهذا الفصل ولم تعتمدها بعد.", "You added your translation of this chapter but haven’t approved it yet.")}{" "}
+            <Link to={`/align/${projectId}/${chapterId}`}>{tr("راجع مطابقة الفقرات واعتمدها", "Review the paragraph matching and approve it")}</Link>
           </div>
         )}
         <nav className="crumbs editor-crumbs">
-          <Link to="/">المشاريع</Link> › <Link to={`/projects/${projectId}`}>{project?.title ?? "…"}</Link> ›{" "}
+          <Link to="/">{tr("المشاريع", "Projects")}</Link> › <Link to={`/projects/${projectId}`}>{project?.title ?? "…"}</Link> ›{" "}
           <bdi>{chapter.data?.title ?? "…"}</bdi>
         </nav>
         <div className="topbar">
@@ -361,20 +381,20 @@ export default function EditorPage() {
           {progress && (
             <span className="chip ok translating-chip">
               <span className="spinner" aria-hidden />
-              {queued ? "في انتظار دوره للترجمة" : `يُترجم ${progress.done}/${progress.total}`}
+              {queued ? tr("في انتظار دوره للترجمة", "Waiting its turn") : `${tr("يُترجم", "Translating")} ${progress.done}/${progress.total}`}
             </span>
           )}
           <span className="spacer" />
           <button className="btn" disabled={!selectedSeg} onClick={() => setModal("history")}>
-            سجل التعديلات
+            {tr("سجل التعديلات", "Edit history")}
           </button>
           {progress ? (
             <button className="btn" disabled={translation.stop.isPending} onClick={() => translation.stop.mutate()}>
-              إيقاف
+              {tr("إيقاف", "Stop")}
             </button>
           ) : (
             <button className="btn primary" disabled={!pendingCount} onClick={translateRest}>
-              <RefreshIcon /> ترجمة المقاطع الجديدة{pendingCount ? ` (${pendingCount})` : ""}
+              <RefreshIcon /> {tr("ترجمة المقاطع الجديدة", "Translate new sections")}{pendingCount ? ` (${pendingCount})` : ""}
             </button>
           )}
         </div>
@@ -392,12 +412,12 @@ export default function EditorPage() {
         )}
         <div className="segments">
           <div className="colheads">
-            <span>الترجمة · العربية</span>
+            <span>{tr("الترجمة · العربية", "Translation · Arabic")}</span>
             <span className="ltr" style={{ display: "flex", justifyContent: "space-between" }}>
               <span>Original · English</span>
               {hasPages && (
                 <button className="btn small" onClick={() => setModal("sources")}>
-                  <ImageIcon /> عرض الصفحات الأصلية
+                  <ImageIcon /> {tr("عرض الصفحات الأصلية", "Show original pages")}
                 </button>
               )}
             </span>

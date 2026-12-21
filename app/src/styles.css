@@ -159,6 +159,9 @@ a {
   direction: ltr;
   text-align: right;
 }
+[dir="ltr"] .model-card .name {
+  text-align: left;
+}
 .dot {
   display: inline-block;
   width: 8px;
@@ -383,7 +386,7 @@ h2 {
   cursor: pointer;
   display: flex;
   flex-direction: column;
-  text-align: right;
+  text-align: start;
   padding: 0;
   font: inherit;
 }
@@ -411,7 +414,7 @@ h2 {
 .pcard .byline {
   font-size: 13.5px;
   margin: 6px 0 12px;
-  text-align: right;
+  text-align: start;
 }
 .bar {
   height: 6px;
@@ -434,11 +437,11 @@ h2 {
 .pcard-wrap > .pcard {
   flex: 1;
 }
-/* edit / delete: on the cover's top-left corner (the side away from the title's start) */
+/* edit / delete: on the cover's corner away from the title's start */
 .pcard-actions {
   position: absolute;
   top: 10px;
-  left: 10px;
+  inset-inline-end: 10px;
   display: flex;
   gap: 6px;
 }
@@ -531,7 +534,7 @@ h2 {
   width: 100%;
   border: 0;
   background: transparent;
-  text-align: right;
+  text-align: start;
   padding: 10px 10px;
   border-radius: 8px;
   cursor: pointer;
@@ -782,7 +785,7 @@ table.data input[type="checkbox"] {
 .alt {
   display: block;
   width: 100%;
-  text-align: right;
+  text-align: start;
   border: 1px solid var(--border);
   background: var(--surface);
   border-radius: 9px;
@@ -905,7 +908,7 @@ table.data {
   border-collapse: collapse;
 }
 .data th {
-  text-align: right;
+  text-align: start;
   font-size: 12px;
   color: var(--muted);
   font-weight: 600;
@@ -929,7 +932,7 @@ table.data {
 }
 .data .row-actions {
   white-space: nowrap;
-  text-align: left;
+  text-align: end;
   opacity: 0.35;
 }
 .data tr:hover .row-actions {
@@ -1066,7 +1069,7 @@ table.data {
   cursor: pointer;
   font-weight: 700;
   color: var(--text);
-  text-align: right;
+  text-align: start;
 }
 .linklike:hover {
   color: var(--primary);
@@ -1345,8 +1348,10 @@ a.btn.primary {
   padding-inline-start: 8px;
   margin-bottom: 8px;
 }
-.learned-examples .en {
+:root[dir="rtl"] .learned-examples .en {
   text-align: right;
+}
+.learned-examples .en {
   font-size: 12.5px;
   color: var(--muted);
 }
@@ -1433,7 +1438,7 @@ mark {
   width: 100%;
   border: 0;
   background: transparent;
-  text-align: right;
+  text-align: start;
   padding: 9px 10px;
   border-radius: 8px;
   cursor: pointer;
@@ -1611,7 +1616,7 @@ mark {
   flex-direction: column;
   gap: 6px;
   padding: 14px 16px;
-  text-align: right;
+  text-align: start;
   cursor: pointer;
   font: inherit;
 }
@@ -1866,4 +1871,79 @@ mark {
   padding: 8px 12px;
   max-height: 200px;
   overflow: auto;
+}
+
+/* --- interface language ------------------------------------------------------ */
+/* Arabic translations stay right to left when the interface is in English. */
+.seg .ar,
+.alt,
+.summary-row p,
+.rev .before,
+.rev .after,
+.search-ar,
+.align-ar textarea,
+.align-draft,
+.rename-before,
+.rename-after,
+.rules li,
+.ar-text {
+  direction: rtl;
+}
+/* Arabic names and titles inside English text keep their own direction */
+.ar-display {
+  unicode-bidi: plaintext;
+}
+[dir="ltr"] h1.ar-display {
+  text-align: left;
+}
+/* table cells and fields where Arabic is typed follow their text */
+[dir="ltr"] .data td:not(.ltr),
+[dir="ltr"] input:not(.ltr),
+[dir="ltr"] textarea:not(.ltr) {
+  unicode-bidi: plaintext;
+}
+/* left-to-right text aligned with the interface (names, authors) */
+:root[dir="rtl"] .ltr.ui-start {
+  text-align: right;
+}
+.lang-switch {
+  display: inline-flex;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.lang-switch button {
+  border: 0;
+  background: transparent;
+  padding: 6px 14px;
+  cursor: pointer;
+  color: inherit;
+}
+.lang-switch button.active {
+  background: var(--primary);
+  color: #fff;
+}
+.sidebar .lang-switch {
+  border-color: #3a4150;
+  margin-top: 12px;
+}
+.sidebar .lang-switch button {
+  flex: 1;
+  padding: 4px 10px;
+  font-size: 12.5px;
+  color: var(--sidebar-text);
+}
+.sidebar .lang-switch button.active {
+  color: #fff;
+}
+.wizard-lang {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 12px;
+}
+/* English interface: the English source on the left, the Arabic translation on the right */
+[dir="ltr"] .seg > .src,
+[dir="ltr"] .colheads > :last-child,
+[dir="ltr"] .new-seg > :nth-child(2) {
+  order: -1;
 }

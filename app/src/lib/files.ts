@@ -7,6 +7,7 @@
  */
 import { convertFileSrc, isTauri } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
+import { tr } from "../i18n";
 
 export const CHAPTER_EXTENSIONS = ["txt", "docx", "png", "jpg", "jpeg", "webp"];
 const CONVERT_TO_PNG = new Set(["jpg", "jpeg", "webp"]);
@@ -21,7 +22,7 @@ export async function pickFile(extensions: string[], name: string): Promise<stri
 
 export async function pickFiles(extensions: string[]): Promise<string[]> {
   if (!inTauri()) return [];
-  const picked = await open({ multiple: true, filters: [{ name: "فصول", extensions }] });
+  const picked = await open({ multiple: true, filters: [{ name: tr("فصول", "Chapters"), extensions }] });
   return Array.isArray(picked) ? picked : picked ? [picked] : [];
 }
 
@@ -38,7 +39,7 @@ export async function pickFolder(): Promise<string | null> {
 const EXPORT_FILTERS: Record<string, { name: string; extensions: string[] }> = {
   epub: { name: "EPUB", extensions: ["epub"] },
   docx: { name: "Word", extensions: ["docx"] },
-  txt: { name: "نص", extensions: ["txt"] },
+  txt: { name: "Text", extensions: ["txt"] },
   zip: { name: "ZIP", extensions: ["zip"] },
 };
 
@@ -79,7 +80,7 @@ export async function toImportBody(
   const images: { name: string; png_base64: string }[] = [];
   for (const path of paths) {
     if (CONVERT_TO_PNG.has(extension(path))) {
-      if (!inTauri()) throw new Error("تحويل JPG/WebP متاح داخل التطبيق فقط؛ استعمل PNG هنا.");
+      if (!inTauri()) throw new Error(tr("تحويل JPG/WebP متاح داخل التطبيق فقط؛ استعمل PNG هنا.", "Converting JPG/WebP only works inside the app; use PNG here."));
       images.push({ name: baseName(path), png_base64: await imageToPngBase64(convertFileSrc(path)) });
     } else direct.push(path);
   }

@@ -1,3 +1,5 @@
+import { locale } from "../i18n";
+
 /** File sizes with Latin digits: 8.2 GB. */
 export function bytes(n: number | null | undefined): string {
   if (n == null) return "—";
@@ -6,7 +8,6 @@ export function bytes(n: number | null | undefined): string {
   return `${Math.max(0, Math.round(n / 1e3))} KB`;
 }
 
-const DATE_TIME = new Intl.DateTimeFormat("ar-u-nu-latn", { dateStyle: "medium", timeStyle: "short" });
-
 /** A local timestamp from the engine (backups), e.g. "24 نوفمبر 2026، 9:00 ص". */
-export const localDateTime = (iso: string): string => DATE_TIME.format(new Date(iso));
+export const localDateTime = (iso: string): string =>
+  new Intl.DateTimeFormat(locale(), { dateStyle: "medium", timeStyle: "short" }).format(new Date(iso));

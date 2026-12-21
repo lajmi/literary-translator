@@ -12,6 +12,7 @@ import { useState } from "react";
 import { inTauri } from "../lib/files";
 import { unsavedEdits } from "../lib/saveQueue";
 import { isActive, useTranslations } from "../lib/translations";
+import { tr } from "../i18n";
 
 export const RELEASES_URL = "https://github.com/lajmi/literary-translator/releases/latest";
 
@@ -28,12 +29,15 @@ type Phase =
 function checkError(raw: string): string {
   if (/valid release JSON|404/i.test(raw)) {
     // no published release with latest.json yet (or the release has no updater files)
-    return "لا يوجد إصدار منشور يدعم التحديث التلقائي بعد. ستظهر التحديثات هنا بعد نشر الإصدار القادم.";
+    return tr(
+      "لا يوجد إصدار منشور يدعم التحديث التلقائي بعد. ستظهر التحديثات هنا بعد نشر الإصدار القادم.",
+      "No published release supports automatic updates yet. Updates will show here once the next release is published.",
+    );
   }
   if (/dns|connect|network|timed? ?out|offline/i.test(raw)) {
-    return "تعذّر الاتصال بالإنترنت. تحقّق من الاتصال ثم حاول مجدداً.";
+    return tr("تعذّر الاتصال بالإنترنت. تحقّق من الاتصال ثم حاول مجدداً.", "Could not connect to the internet. Check the connection and try again.");
   }
-  return `تعذّر التحقق من التحديثات: ${raw}`;
+  return tr(`تعذّر التحقق من التحديثات: ${raw}`, `Could not check for updates: ${raw}`);
 }
 
 const MB = (n: number) => (n / 1_048_576).toFixed(1);
@@ -66,11 +70,17 @@ export default function AppUpdate({ current }: { current?: string }) {
 
   const install = async (update: Update) => {
     if (busy) {
-      setPhase({ kind: "error", message: "تُترجَم فصول الآن. أوقف الترجمة أو انتظر انتهاءها، ثم ثبّت التحديث." });
+      setPhase({ kind: "error", message: tr(
+          "تُترجَم فصول الآن. أوقف الترجمة أو انتظر انتهاءها، ثم ثبّت التحديث.",
+          "Chapters are being translated. Stop the translation or wait for it to finish, then install the update.",
+        ), });
       return;
     }
     if (unsavedEdits() > 0) {
-      setPhase({ kind: "error", message: "بعض تعديلاتك لم تُحفظ بعد في المحرّك. انتظر حتى تُحفظ، ثم ثبّت التحديث." });
+      setPhase({ kind: "error", message: tr(
+          "بعض تعديلاتك لم تُحفظ بعد في المحرّك. انتظر حتى تُحفظ، ثم ثبّت التحديث.",
+          "Some of your edits are not saved in the engine yet. Wait until they are saved, then install the update.",
+        ), });
       return;
     }
     let done = 0;
@@ -87,27 +97,36 @@ export default function AppUpdate({ current }: { current?: string }) {
       await update.install(); // Windows: the installer closes the app itself
       await relaunch();
     } catch (err) {
-      setPhase({ kind: "error", message: `تعذّر التحديث: ${String(err)}. أعد تشغيل التطبيق ثم حاول مجدداً.` });
+      setPhase({ kind: "error", message: tr(
+          `تعذّر التحديث: ${String(err)}. أعد تشغيل التطبيق ثم حاول مجدداً.`,
+          `The update failed: ${String(err)}. Restart the app and try again.`,
+        ), });
     }
   };
 
   if (!inTauri()) return null;
   return (
     <div className="card update-card">
-      <h4 style={{ margin: "0 0 6px" }}>التحديثات</h4>
+      <h4 style={{ margin: "0 0 6px" }}>{tr("التحديثات", "Updates")}</h4>
       <p className="muted" style={{ margin: "0 0 10px", fontSize: 13 }}>
-        لا يتصل التطبيق بالإنترنت للبحث عن تحديث إلا حين تضغط الزر. لا يُرسَل أي نص من رواياتك.
+        {tr(
+          "لا يتصل التطبيق بالإنترنت للبحث عن تحديث إلا حين تضغط الزر. لا يُرسَل أي نص من رواياتك.",
+          "The app only goes online to look for an update when you click the button. No text from your novels is sent.",
+        )}
       </p>
 
-      {phase.kind === "latest" && <p>لديك أحدث إصدار{current ? ` (${current})` : ""}.</p>}
+      {phase.kind === "latest" && <p>
+          {tr("لديك أحدث إصدار", "You have the latest version")}
+          {current ? ` (${current})` : ""}.
+        </p>}
       {phase.kind === "error" && <div className="error-box">{phase.message}</div>}
 
       {(phase.kind === "available" || phase.kind === "downloading") && (
         <div className="update-found">
           <strong>
-            يتوفّر الإصدار <bdi className="ltr">{phase.update.version}</bdi>
+            {tr("يتوفّر الإصدار", "Version")} <bdi className="ltr">{phase.update.version}</bdi> {tr("", "is available")}
           </strong>
-          <span className="muted"> (لديك {phase.update.currentVersion})</span>
+          <span className="muted"> ({tr("لديك", "you have")} {phase.update.currentVersion})</span>
           {phase.update.body && <pre className="update-notes">{phase.update.body}</pre>}
         </div>
       )}
@@ -117,46 +136,50 @@ export default function AppUpdate({ current }: { current?: string }) {
             <span style={{ width: phase.total ? `${(100 * phase.done) / phase.total}%` : "30%" }} />
           </div>
           <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
-            تنزيل {MB(phase.done)}
-            {phase.total ? ` من ${MB(phase.total)}` : ""} م.ب
+            {tr("تنزيل", "Downloading")} {MB(phase.done)}
+            {phase.total ? ` ${tr("من", "of")} ${MB(phase.total)}` : ""} {tr("م.ب", "MB")}
           </div>
         </div>
       )}
       {phase.kind === "installing" && (
         <p>
-          <span className="spinner" /> جارٍ التثبيت… سيُعاد تشغيل التطبيق تلقائياً.
+          <span className="spinner" />{" "}
+          {tr("جارٍ التثبيت… سيُعاد تشغيل التطبيق تلقائياً.", "Installing… the app will restart by itself.")}
         </p>
       )}
 
       <div className="toolbar">
         {phase.kind === "available" && !manual && (
           <button className="btn primary" onClick={() => install(phase.update)}>
-            تنزيل وتثبيت
+            {tr("تنزيل وتثبيت", "Download and install")}
           </button>
         )}
         {phase.kind === "available" && manual && (
           <button className="btn primary" onClick={() => openUrl(RELEASES_URL)}>
-            فتح صفحة التنزيل
+            {tr("فتح صفحة التنزيل", "Open the download page")}
           </button>
         )}
         {(phase.kind === "idle" || phase.kind === "latest" || phase.kind === "error") && (
           <button className="btn" onClick={lookup}>
-            التحقق من وجود تحديث
+            {tr("التحقق من وجود تحديث", "Check for updates")}
           </button>
         )}
         {phase.kind === "checking" && (
           <button className="btn" disabled>
-            <span className="spinner" /> جارٍ التحقق…
+            <span className="spinner" /> {tr("جارٍ التحقق…", "Checking…")}
           </button>
         )}
       </div>
       {phase.kind === "available" && manual === "deb" && (
         <p className="muted" style={{ fontSize: 12 }}>
-          ثبّتَّ التطبيق بحزمة ‎.deb؛ نزّل الحزمة الجديدة وثبّتها (بياناتك تبقى كما هي).
+          {tr(
+            "ثبّتَّ التطبيق بحزمة ‎.deb؛ نزّل الحزمة الجديدة وثبّتها (بياناتك تبقى كما هي).",
+            "You installed the app from a .deb package; download the new package and install it (your data stays as it is).",
+          )}
         </p>
       )}
       {phase.kind === "available" && manual === "dev" && (
-        <p className="muted" style={{ fontSize: 12 }}>نسخة تطوير: لا تُحدَّث نفسها.</p>
+        <p className="muted" style={{ fontSize: 12 }}>{tr("نسخة تطوير: لا تُحدَّث نفسها.", "Development build: it does not update itself.")}</p>
       )}
     </div>
   );

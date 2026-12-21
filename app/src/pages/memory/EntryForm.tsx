@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { MemoryKind } from "../../api";
 import Modal from "../../components/Modal";
+import { tr } from "../../i18n";
 
 type FieldType = "text" | "ltr" | "textarea" | "select" | "checkbox" | "number";
 interface Field {
@@ -12,44 +13,67 @@ interface Field {
   hint?: string;
 }
 
-const GENDERS: [string, string][] = [["male", "ذكر"], ["female", "أنثى"], ["unknown", "غير محدّد"]];
-const CATEGORIES: [string, string][] = [
-  ["place", "مكان"], ["term", "مصطلح"], ["title", "لقب"], ["item", "غرض"], ["other", "أخرى"],
+const genders = (): [string, string][] => [
+  ["male", tr("ذكر", "Male")],
+  ["female", tr("أنثى", "Female")],
+  ["unknown", tr("غير محدّد", "Unknown")],
+];
+const categories = (): [string, string][] => [
+  ["place", tr("مكان", "Place")],
+  ["term", tr("مصطلح", "Term")],
+  ["title", tr("لقب", "Title")],
+  ["item", tr("غرض", "Item")],
+  ["other", tr("أخرى", "Other")],
 ];
 
-export const FIELDS: Record<MemoryKind, Field[]> = {
-  characters: [
-    { name: "name_en", label: "الاسم الأصلي", type: "ltr", required: true },
-    { name: "name_ar", label: "الترجمة المعتمدة", type: "text", required: true },
-    { name: "gender", label: "الجنس", type: "select", options: GENDERS },
-    { name: "aliases", label: "أسماء وألقاب أخرى", type: "textarea", hint: "سطر لكل اسم: the old policeman=الشرطي العجوز" },
-    { name: "description", label: "الصلة", type: "text" },
-    { name: "notes", label: "ملاحظات", type: "text" },
-  ],
-  glossary: [
-    { name: "term_en", label: "المصطلح الأصلي", type: "ltr", required: true },
-    { name: "term_ar", label: "الترجمة المعتمدة", type: "text", required: true },
-    { name: "category", label: "النوع", type: "select", options: CATEGORIES },
-    { name: "aliases", label: "صيغ عربية أخرى مقبولة", type: "text", hint: "مفصولة بـ | مثل: كوابيس" },
-    { name: "case_sensitive", label: "حسّاس لحالة الأحرف", type: "checkbox" },
-    { name: "notes", label: "ملاحظات", type: "text" },
-  ],
-  phrasebook: [
-    { name: "phrase_en", label: "التعبير الأصلي", type: "ltr", required: true },
-    { name: "variants", label: "الصيغ المصرّفة", type: "ltr", hint: "shrug | shrugs | shrugging" },
-    { name: "phrase_ar", label: "الترجمة المفضّلة", type: "text", required: true },
-    { name: "notes", label: "ملاحظات", type: "ltr", hint: "adapt gender to subject" },
-  ],
-  style: [
-    { name: "rule_ar", label: "القاعدة", type: "textarea", required: true },
-    { name: "position", label: "الترتيب", type: "number" },
-  ],
+/** The form fields of each kind of memory entry, labelled in the interface language. */
+const fields = (): Record<MemoryKind, Field[]> => {
+  const approved = tr("الترجمة المعتمدة", "Approved translation");
+  const notes = tr("ملاحظات", "Notes");
+  return {
+    characters: [
+      { name: "name_en", label: tr("الاسم الأصلي", "Original name"), type: "ltr", required: true },
+      { name: "name_ar", label: approved, type: "text", required: true },
+      { name: "gender", label: tr("الجنس", "Gender"), type: "select", options: genders() },
+      {
+        name: "aliases",
+        label: tr("أسماء وألقاب أخرى", "Other names and titles"),
+        type: "textarea",
+        hint: tr("سطر لكل اسم: the old policeman=الشرطي العجوز", "One per line: the old policeman=الشرطي العجوز"),
+      },
+      { name: "description", label: tr("الصلة", "Relation"), type: "text" },
+      { name: "notes", label: notes, type: "text" },
+    ],
+    glossary: [
+      { name: "term_en", label: tr("المصطلح الأصلي", "Original term"), type: "ltr", required: true },
+      { name: "term_ar", label: approved, type: "text", required: true },
+      { name: "category", label: tr("النوع", "Type"), type: "select", options: categories() },
+      {
+        name: "aliases",
+        label: tr("صيغ عربية أخرى مقبولة", "Other accepted Arabic forms"),
+        type: "text",
+        hint: tr("مفصولة بـ | مثل: كوابيس", "Separated by |, e.g. كوابيس"),
+      },
+      { name: "case_sensitive", label: tr("حسّاس لحالة الأحرف", "Case-sensitive"), type: "checkbox" },
+      { name: "notes", label: notes, type: "text" },
+    ],
+    phrasebook: [
+      { name: "phrase_en", label: tr("التعبير الأصلي", "Original phrase"), type: "ltr", required: true },
+      { name: "variants", label: tr("الصيغ المصرّفة", "Inflected forms"), type: "ltr", hint: "shrug | shrugs | shrugging" },
+      { name: "phrase_ar", label: tr("الترجمة المفضّلة", "Preferred translation"), type: "text", required: true },
+      { name: "notes", label: notes, type: "ltr", hint: "adapt gender to subject" },
+    ],
+    style: [
+      { name: "rule_ar", label: tr("القاعدة", "Rule"), type: "textarea", required: true },
+      { name: "position", label: tr("الترتيب", "Order"), type: "number" },
+    ],
+  };
 };
 
 /** Entry (as returned by the API) -> form strings. */
 function toForm(kind: MemoryKind, entry: Record<string, unknown> | null): Record<string, string | boolean> {
   const out: Record<string, string | boolean> = {};
-  for (const f of FIELDS[kind]) {
+  for (const f of fields()[kind]) {
     const v = entry?.[f.name];
     if (f.name === "aliases" && kind === "characters")
       out[f.name] = ((v as { en: string; ar: string }[]) ?? []).map((a) => `${a.en}=${a.ar}`).join("\n");
@@ -63,7 +87,7 @@ function toForm(kind: MemoryKind, entry: Record<string, unknown> | null): Record
 /** Form strings -> API body. */
 function toBody(kind: MemoryKind, form: Record<string, string | boolean>): Record<string, unknown> {
   const body: Record<string, unknown> = {};
-  for (const f of FIELDS[kind]) {
+  for (const f of fields()[kind]) {
     const v = form[f.name];
     if (f.name === "aliases" && kind === "characters") {
       body.aliases = String(v)
@@ -100,10 +124,10 @@ export default function EntryForm({
 }) {
   const [form, setForm] = useState(() => toForm(kind, entry));
   const set = (name: string, value: string | boolean) => setForm((f) => ({ ...f, [name]: value }));
-  const missing = FIELDS[kind].some((f) => f.required && !String(form[f.name]).trim());
+  const missing = fields()[kind].some((f) => f.required && !String(form[f.name]).trim());
   return (
     <Modal title={title} onClose={onClose}>
-      {FIELDS[kind].map((f) => (
+      {fields()[kind].map((f) => (
         <div className="field" key={f.name}>
           {f.type === "checkbox" ? (
             <label style={{ display: "flex", gap: 8, alignItems: "center" }}>
@@ -137,10 +161,10 @@ export default function EntryForm({
       {error && <div className="error-box">{error}</div>}
       <div className="buttons">
         <button className="btn primary" disabled={missing} onClick={() => onSubmit(toBody(kind, form))}>
-          حفظ
+          {tr("حفظ", "Save")}
         </button>
         <button className="btn" onClick={onClose}>
-          إلغاء
+          {tr("إلغاء", "Cancel")}
         </button>
       </div>
     </Modal>

@@ -4,6 +4,7 @@ import { useEffect, useRef } from "react";
 import { del, get, post, type OllamaInstall, type OllamaStatus } from "../api";
 import { bytes } from "../lib/format";
 import { inTauri } from "../lib/files";
+import { tr } from "../i18n";
 
 export const OLLAMA_DOWNLOAD = "https://ollama.com/download";
 
@@ -48,12 +49,16 @@ function useOllamaInstall(enabled: boolean) {
   return { install: query.data, start, cancel };
 }
 
-const STEP: Partial<Record<OllamaInstall["state"], string>> = {
-  verifying: "يتحقّق من أن الملف صادر عن Ollama ولم يتغيّر…",
-  installing: "يثبّت Ollama… قد تظهر نافذة التثبيت الخاصة به، فلا تغلقها.",
-  starting: "يشغّل Ollama لأول مرة…",
-  done: "ثُبّت Ollama ويعمل الآن.",
-};
+const step = (state: OllamaInstall["state"]): string | undefined =>
+  (({
+    verifying: tr("يتحقّق من أن الملف صادر عن Ollama ولم يتغيّر…", "Checking that the file comes from Ollama and is unchanged…"),
+    installing: tr(
+      "يثبّت Ollama… قد تظهر نافذة التثبيت الخاصة به، فلا تغلقها.",
+      "Installing Ollama… its installer window may appear; don’t close it.",
+    ),
+    starting: tr("يشغّل Ollama لأول مرة…", "Starting Ollama for the first time…"),
+    done: tr("ثُبّت Ollama ويعمل الآن.", "Ollama is installed and running."),
+  }) as Partial<Record<OllamaInstall["state"], string>>)[state];
 
 function InstallOllama({ install, start, cancel }: ReturnType<typeof useOllamaInstall> & { install: OllamaInstall }) {
   const busy = INSTALLING.has(install.state);
@@ -68,27 +73,36 @@ function InstallOllama({ install, start, cancel }: ReturnType<typeof useOllamaIn
           <span className="pull-text">
             {install.completed ? (
               <bdi className="ltr">{install.percent.toFixed(0)}% · {bytes(install.completed)} / {bytes(install.total)}</bdi>
-            ) : "يبدأ التنزيل…"}
+            ) : tr("يبدأ التنزيل…", "Starting the download…")}
           </span>
-          <button className="btn small" onClick={() => cancel.mutate()}>إيقاف</button>
+          <button className="btn small" onClick={() => cancel.mutate()}>{tr("إيقاف", "Stop")}</button>
         </div>
       ) : busy || install.state === "done" ? (
-        <p style={{ margin: 0 }}>{STEP[install.state]}</p>
+        <p style={{ margin: 0 }}>{step(install.state)}</p>
       ) : (
         <>
           {failed ? (
             <p style={{ marginTop: 0, color: "var(--red)" }}>
-              تعذّر تثبيت Ollama: <bdi className="ltr">{failed}</bdi>
+              {tr("تعذّر تثبيت Ollama:", "Could not install Ollama:")} <bdi className="ltr">{failed}</bdi>
             </p>
           ) : install.state === "cancelled" || install.completed > 0 ? (
-            <p style={{ marginTop: 0 }} className="muted">أُوقف التنزيل؛ يُستأنف من حيث توقف.</p>
+            <p style={{ marginTop: 0 }} className="muted">
+              {tr("أُوقف التنزيل؛ يُستأنف من حيث توقف.", "Download paused; it resumes where it stopped.")}
+            </p>
           ) : null}
           <button className="btn primary" onClick={() => start.mutate()} disabled={start.isPending}>
-            {failed ? "حاول مجددًا" : install.state === "cancelled" ? "متابعة التنزيل" : "ثبّت Ollama تلقائيًا"}{" "}
+            {failed
+              ? tr("حاول مجددًا", "Try again")
+              : install.state === "cancelled"
+                ? tr("متابعة التنزيل", "Resume download")
+                : tr("ثبّت Ollama تلقائيًا", "Install Ollama automatically")}{" "}
             <bdi className="ltr" style={{ fontSize: 12, opacity: 0.85 }}>(≈ {bytes(install.total)})</bdi>
           </button>
           <p className="muted" style={{ fontSize: 12.5, marginBottom: 0 }}>
-            يُنزَّل برنامج التثبيت الرسمي من صفحة Ollama على GitHub، ويُتحقَّق من توقيعه قبل تشغيله. لا يُرسَل أي نص من رواياتك.
+            {tr(
+              "يُنزَّل برنامج التثبيت الرسمي من صفحة Ollama على GitHub، ويُتحقَّق من توقيعه قبل تشغيله. لا يُرسَل أي نص من رواياتك.",
+              "The official installer is downloaded from Ollama’s GitHub page and its signature is checked before it runs. No text from your novels is sent.",
+            )}
           </p>
         </>
       )}
@@ -106,33 +120,45 @@ export function OllamaMissing({ status, checking, onCheck }: { status?: OllamaSt
     <div>
       <p>
         {installed
-          ? "Ollama مثبّت على جهازك لكنه لا يعمل الآن."
-          : "يحتاج مترجم أدبي إلى برنامج Ollama المجاني: هو الذي يشغّل نموذج الترجمة على جهازك، دون إرسال أي نص إلى الإنترنت."}
+          ? tr("Ollama مثبّت على جهازك لكنه لا يعمل الآن.", "Ollama is installed on your computer but is not running now.")
+          : tr(
+              "يحتاج مترجم أدبي إلى برنامج Ollama المجاني: هو الذي يشغّل نموذج الترجمة على جهازك، دون إرسال أي نص إلى الإنترنت.",
+              "Literary Translator needs the free Ollama program: it runs the translation model on your computer, without sending any text to the internet.",
+            )}
       </p>
       {offer ? <InstallOllama {...installer} install={offer} /> : null}
-      {offer ? <p style={{ marginTop: 16 }}>أو ثبّته بنفسك:</p> : null}
+      {offer ? <p style={{ marginTop: 16 }}>{tr("أو ثبّته بنفسك:", "Or install it yourself:")}</p> : null}
       {installed ? (
         <ol className="steps">
           <li>
             {windows
-              ? "افتح Ollama من قائمة «ابدأ»، وانتظر ظهور أيقونته بجانب الساعة."
-              : "شغّل خدمة Ollama، أو أعد تشغيل الحاسوب: تبدأ الخدمة تلقائيًا بعد التثبيت."}
+              ? tr(
+                  "افتح Ollama من قائمة «ابدأ»، وانتظر ظهور أيقونته بجانب الساعة.",
+                  "Open Ollama from the Start menu and wait for its icon next to the clock.",
+                )
+              : tr(
+                  "شغّل خدمة Ollama، أو أعد تشغيل الحاسوب: تبدأ الخدمة تلقائيًا بعد التثبيت.",
+                  "Start the Ollama service, or restart the computer: the service starts by itself after installation.",
+                )}
           </li>
-          <li>ارجع إلى هنا؛ سنتحقّق تلقائيًا كل بضع ثوانٍ.</li>
+          <li>{tr("ارجع إلى هنا؛ سنتحقّق تلقائيًا كل بضع ثوانٍ.", "Come back here; we check again every few seconds.")}</li>
         </ol>
       ) : (
         <ol className="steps">
-          <li>افتح صفحة التنزيل الرسمية واتّبع تعليمات نظامك ({windows ? "Windows: نزّل OllamaSetup.exe وشغّله" : "Linux"}).</li>
-          <li>بعد التثبيت شغّل Ollama ثم ارجع إلى هنا.</li>
-          <li>اضغط «تحقّق مجددًا».</li>
+          <li>
+            {tr("افتح صفحة التنزيل الرسمية واتّبع تعليمات نظامك", "Open the official download page and follow the instructions for your system")} (
+            {windows ? tr("Windows: نزّل OllamaSetup.exe وشغّله", "Windows: download OllamaSetup.exe and run it") : "Linux"}).
+          </li>
+          <li>{tr("بعد التثبيت شغّل Ollama ثم ارجع إلى هنا.", "After installing, start Ollama and come back here.")}</li>
+          <li>{tr("اضغط «تحقّق مجددًا».", "Click “Check again”.")}</li>
         </ol>
       )}
       <div className="toolbar" style={{ marginTop: 14 }}>
         <button className={offer ? "btn" : "btn primary"} onClick={onCheck} disabled={checking}>
-          {checking ? "يتحقّق…" : "تحقّق مجددًا"}
+          {checking ? tr("يتحقّق…", "Checking…") : tr("تحقّق مجددًا", "Check again")}
         </button>
         <button className="btn" onClick={openDownloadPage}>
-          صفحة تنزيل Ollama <bdi className="ltr muted" style={{ fontSize: 12 }}>ollama.com</bdi>
+          {tr("صفحة تنزيل Ollama", "Ollama download page")} <bdi className="ltr muted" style={{ fontSize: 12 }}>ollama.com</bdi>
         </button>
       </div>
     </div>

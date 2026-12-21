@@ -8,13 +8,14 @@ import { OllamaMissing, useOllama } from "../components/Ollama";
 import { apiBase, openLogsFolder } from "../config";
 import { inTauri } from "../lib/files";
 import DataSection from "./settings/DataSection";
+import { LanguageSwitch, tr } from "../i18n";
 
-const TABS = [
-  ["models", "النماذج"],
-  ["data", "البيانات والنسخ الاحتياطي"],
-  ["about", "حول التطبيق"],
-] as const;
-type Tab = (typeof TABS)[number][0];
+type Tab = "models" | "data" | "about";
+const tabs = (): [Tab, string][] => [
+  ["models", tr("النماذج", "Models")],
+  ["data", tr("البيانات والنسخ الاحتياطي", "Data and backups")],
+  ["about", tr("حول التطبيق", "About")],
+];
 
 function ModelsSection() {
   const ollama = useOllama(4_000);
@@ -30,15 +31,15 @@ function ModelsSection() {
   return (
     <>
       <p className="sub">
-        Ollama <bdi className="ltr">{status.version}</bdi> يعمل على جهازك.
+        Ollama <bdi className="ltr">{status.version}</bdi> {tr("يعمل على جهازك.", "is running on your computer.")}
       </p>
-      <h2>النماذج المطلوبة</h2>
+      <h2>{tr("النماذج المطلوبة", "Required models")}</h2>
       <RequiredModels status={status} pulls={pulls} />
-      <h2>النماذج الافتراضية</h2>
+      <h2>{tr("النماذج الافتراضية", "Default models")}</h2>
       <DefaultModels status={status} />
-      <h2>في الذاكرة الآن</h2>
+      <h2>{tr("في الذاكرة الآن", "Loaded now")}</h2>
       <LoadedModels status={status} />
-      <h2>كل النماذج المثبّتة</h2>
+      <h2>{tr("كل النماذج المثبّتة", "All installed models")}</h2>
       <InstalledModels status={status} />
       <AddModel pulls={pulls} status={status} />
     </>
@@ -50,26 +51,40 @@ function AboutSection() {
   const settings = useQuery({ queryKey: ["settings"], queryFn: () => get<EngineSettings>("/settings") });
   const [error, setError] = useState<string | null>(null);
   const rows: [string, string | number | undefined][] = [
-    ["الإصدار", about.data?.version],
-    ["مجلد البيانات", about.data?.data_folder],
-    ["مجلد السجلات", about.data?.log_dir],
-    ["ملف الإعدادات", about.data?.settings_path],
-    ["نافذة السياق (num_ctx)", settings.data?.num_ctx],
-    ["ميزانية ذاكرة الرواية (رموز)", settings.data?.context_budget],
-    ["أدنى تشابه لمثال", settings.data?.example_threshold],
-    ["عنوان Ollama", settings.data?.ollama_url],
-    ["المحرّك", apiBase()],
+    [tr("الإصدار", "Version"), about.data?.version],
+    [tr("مجلد البيانات", "Data folder"), about.data?.data_folder],
+    [tr("مجلد السجلات", "Logs folder"), about.data?.log_dir],
+    [tr("ملف الإعدادات", "Settings file"), about.data?.settings_path],
+    [tr("نافذة السياق (num_ctx)", "Context window (num_ctx)"), settings.data?.num_ctx],
+    [tr("ميزانية ذاكرة الرواية (رموز)", "Novel memory budget (tokens)"), settings.data?.context_budget],
+    [tr("أدنى تشابه لمثال", "Minimum example similarity"), settings.data?.example_threshold],
+    [tr("عنوان Ollama", "Ollama address"), settings.data?.ollama_url],
+    [tr("المحرّك", "Engine"), apiBase()],
   ];
   return (
     <>
-      <p className="sub">مترجم أدبي: ترجمة الروايات إلى العربية على جهازك. لا يُرسَل أي نص إلى الإنترنت.</p>
+      <p className="sub">
+        {tr(
+          "مترجم أدبي: ترجمة الروايات إلى العربية على جهازك. لا يُرسَل أي نص إلى الإنترنت.",
+          "Literary Translator: translates novels into Arabic on your computer. No text is ever sent to the internet.",
+        )}
+      </p>
+      <h2>{tr("لغة الواجهة", "Interface language")}</h2>
+      <p className="muted">
+        {tr(
+          "تتغيّر لغة القوائم والأزرار فقط؛ الترجمة تبقى بالعربية.",
+          "Only menus and buttons change; translations stay in Arabic.",
+        )}
+      </p>
+      <LanguageSwitch />
+      <h2>{tr("معلومات", "Details")}</h2>
       <div className="card" style={{ overflow: "hidden" }}>
         <table className="data">
           <tbody>
             {rows.map(([k, v]) => (
               <tr key={k}>
                 <td style={{ width: 260 }} className="muted">{k}</td>
-                <td className="ltr" style={{ textAlign: "right" }}>{v ?? "—"}</td>
+                <td className="ltr ui-start">{v ?? "—"}</td>
               </tr>
             ))}
           </tbody>
@@ -81,7 +96,7 @@ function AboutSection() {
           disabled={!inTauri()}
           onClick={() => openLogsFolder().catch((e) => setError(String(e)))}
         >
-          فتح مجلد السجلات
+          {tr("فتح مجلد السجلات", "Open logs folder")}
         </button>
       </div>
       {error && <div className="error-box">{error}</div>}
@@ -95,9 +110,9 @@ export default function SettingsPage() {
   const tab = (params.get("tab") as Tab) || "models";
   return (
     <div className="page settings">
-      <h1>النماذج والإعدادات</h1>
+      <h1>{tr("النماذج والإعدادات", "Models & settings")}</h1>
       <div className="segmented" style={{ marginTop: 14 }}>
-        {TABS.map(([id, label]) => (
+        {tabs().map(([id, label]) => (
           <button key={id} className={tab === id ? "on" : ""} onClick={() => setParams({ tab: id }, { replace: true })}>
             {label}
           </button>

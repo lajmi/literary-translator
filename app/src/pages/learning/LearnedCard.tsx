@@ -1,19 +1,20 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { post, type Learned } from "../../api";
+import { tr } from "../../i18n";
 
-const KIND: Record<Learned["kind"], string> = {
-  update: "تحديث المدخل",
-  glossary: "مصطلح",
-  phrasebook: "تعبير",
-  style: "قاعدة أسلوب",
-};
+const kinds = (): Record<Learned["kind"], string> => ({
+  update: tr("تحديث المدخل", "Update the entry"),
+  glossary: tr("مصطلح", "Term"),
+  phrasebook: tr("تعبير", "Phrase"),
+  style: tr("قاعدة أسلوب", "Style rule"),
+});
 
 function times(n: number): string {
-  if (n === 1) return "مرة واحدة";
-  if (n === 2) return "مرتين";
-  if (n <= 10) return `${n} مرات`;
-  return `${n} مرة`;
+  if (n === 1) return tr("مرة واحدة", "once");
+  if (n === 2) return tr("مرتين", "twice");
+  if (n <= 10) return tr(`${n} مرات`, `${n} times`);
+  return tr(`${n} مرة`, `${n} times`);
 }
 
 /** Invalidate everything a learned suggestion's approval can change. */
@@ -56,8 +57,10 @@ export default function LearnedCard({
     onSuccess: refresh,
   });
   const others = item.examples.filter((e) => e.segment_id !== currentSegment);
-  const kinds = Object.entries(KIND).filter(([k]) => isUpdate || k !== "update");
-  const entryLabel = item.target_kind === "characters" ? "الشخصية" : "المصطلح";
+  const KIND = kinds();
+  const kindOptions = Object.entries(KIND).filter(([k]) => isUpdate || k !== "update");
+  const entryLabel =
+    item.target_kind === "characters" ? tr("الشخصية", "character") : tr("المصطلح", "term");
   return (
     <div className="learned item">
       {isUpdate ? (
@@ -68,14 +71,17 @@ export default function LearnedCard({
             <strong className="ar-display">{item.target_new}</strong>
           </div>
           <div className="muted" style={{ fontSize: 12.5 }}>
-            <span className="pill amber">تحديث {entryLabel}</span> <bdi className="en ltr">{item.target_en}</bdi> ·
-            غيّرتَ «{item.machine_ar}» إلى «{item.final_ar}» {times(item.count)}، والذاكرة المعتمدة تعيدها في كل
-            ترجمة.
+            <span className="pill amber">{tr(`تحديث ${entryLabel}`, `Update ${entryLabel}`)}</span>{" "}
+            <bdi className="en ltr">{item.target_en}</bdi> ·{" "}
+            {tr(
+              `غيّرتَ «${item.machine_ar}» إلى «${item.final_ar}» ${times(item.count)}، والذاكرة المعتمدة تعيدها في كل ترجمة.`,
+              `You changed «${item.machine_ar}» to «${item.final_ar}» ${times(item.count)}, and the approved memory brings it back in every translation.`,
+            )}
           </div>
           {kind === "update" && (
             <label className="check sub" style={{ marginTop: 6 }}>
               <input type="checkbox" checked={keepOld} onChange={(e) => setKeepOld(e.target.checked)} />
-              إبقاء «{item.target_old}» صيغةً مقبولة أيضًا
+              {tr(`إبقاء «${item.target_old}» صيغةً مقبولة أيضًا`, `Keep «${item.target_old}» accepted too`)}
             </label>
           )}
         </>
@@ -88,7 +94,7 @@ export default function LearnedCard({
           </div>
           <div className="muted" style={{ fontSize: 12.5 }}>
             <span className="pill">{KIND[item.kind]}</span>{" "}
-            {item.en && <bdi className="en ltr">{item.en}</bdi>} · غيّرتَها {times(item.count)}
+            {item.en && <bdi className="en ltr">{item.en}</bdi>} · {tr(`غيّرتَها ${times(item.count)}`, `changed ${times(item.count)}`)}
           </div>
         </>
       )}
@@ -103,8 +109,8 @@ export default function LearnedCard({
               if (isUpdate) setAr(k === "update" ? (item.target_new ?? "") : item.final_ar);
             }}
           >
-            {kinds.map(([k, label]) => (
-              <option key={k} value={k}>{k !== "update" && isUpdate ? `مدخل جديد: ${label}` : label}</option>
+            {kindOptions.map(([k, label]) => (
+              <option key={k} value={k}>{k !== "update" && isUpdate ? tr(`مدخل جديد: ${label}`, `New entry: ${label}`) : label}</option>
             ))}
           </select>
           {kind !== "style" && kind !== "update" && (
@@ -119,27 +125,27 @@ export default function LearnedCard({
           {others.slice(0, compact ? 2 : 5).map((e) => (
             <li key={e.segment_id}>
               <div className="en ltr">{e.source}</div>
-              <div className="struck-line">{e.machine}</div>
-              <div>{e.final}</div>
+              <div className="struck-line ar-text">{e.machine}</div>
+              <div className="ar-text">{e.final}</div>
             </li>
           ))}
         </ul>
       )}
       {compact && others.length > 0 && (
         <button className="linklike inline" style={{ fontSize: 12.5 }} onClick={() => setOpen((v) => !v)}>
-          {open ? "إخفاء الأمثلة" : "عرض الأمثلة"}
+          {open ? tr("إخفاء الأمثلة", "Hide examples") : tr("عرض الأمثلة", "Show examples")}
         </button>
       )}
 
       <div className="toolbar" style={{ marginTop: 8 }}>
         <button className="btn primary small" onClick={() => act.mutate("approve")} disabled={act.isPending}>
-          اعتماد
+          {tr("اعتماد", "Approve")}
         </button>
         <button className="btn small" onClick={() => setEditing((v) => !v)}>
-          تعديل
+          {tr("تعديل", "Edit")}
         </button>
         <button className="btn small" onClick={() => act.mutate("reject")} disabled={act.isPending}>
-          تجاهل
+          {tr("تجاهل", "Dismiss")}
         </button>
       </div>
       {act.error && <div className="error-box">{act.error.message}</div>}

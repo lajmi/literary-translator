@@ -5,6 +5,7 @@ import { post, postNdjson, type ImportEvent } from "../api";
 import { PlusIcon, TrashIcon, UploadIcon } from "../components/Icons";
 import { CHAPTER_EXTENSIONS, inTauri, pickFile, pickFiles, toImportBody } from "../lib/files";
 import { useProjects } from "./ProjectsPage";
+import { tr } from "../i18n";
 
 type Tab = "text" | "files" | "mine";
 type Mode = "one_chapter" | "chapter_per_file";
@@ -62,7 +63,12 @@ export default function NewChapterPage() {
     try {
       for (const id of chapterIds) await post(`/chapters/${id}/translation`);
     } catch (err) {
-      setError(`أُضيفت الفصول، لكن تعذّر بدء الترجمة: ${(err as Error).message}`);
+      setError(
+        tr(
+          `أُضيفت الفصول، لكن تعذّر بدء الترجمة: ${(err as Error).message}`,
+          `The chapters were added, but translation could not start: ${(err as Error).message}`,
+        ),
+      );
       setBusy(false);
       return;
     }
@@ -107,18 +113,21 @@ export default function NewChapterPage() {
       await postNdjson<ImportEvent>(`/projects/${projectId}/chapters/import`, body, (ev) => {
         if (ev.event === "file") setLog((l) => [...l, `(${ev.index}/${ev.total}) ${ev.name}`]);
         if (ev.event === "page")
-          setLog((l) => [...l, `  صفحة ${ev.page}: ${ev.method === "ocr" ? "قراءة بنموذج الرؤية" : "نص مستخرج"}`]);
+          setLog((l) => [
+            ...l,
+            `  ${tr("صفحة", "Page")} ${ev.page}: ${ev.method === "ocr" ? tr("قراءة بنموذج الرؤية", "read by the vision model") : tr("نص مستخرج", "extracted text")}`,
+          ]);
         if (ev.event === "error") {
           failures += 1;
           setLog((l) => [...l, `✗ ${ev.name}: ${ev.detail}`]);
         }
         if (ev.event === "chapter") {
           if (ev.id != null) added.push(ev.id);
-          setLog((l) => [...l, `✓ ${ev.title} (${ev.segment_count} مقطعاً)`]);
+          setLog((l) => [...l, `✓ ${ev.title} (${tr(`${ev.segment_count} مقطعاً`, `${ev.segment_count} sections`)})`]);
         }
       });
       if (failures) {
-        setError(`تعذّر استيراد ${failures} ملف؛ استُورد الباقي.`);
+        setError(tr(`تعذّر استيراد ${failures} ملف؛ استُورد الباقي.`, `${failures} file(s) could not be imported; the rest were imported.`));
         setBusy(false);
         qc.invalidateQueries({ queryKey: ["chapters", projectId] });
         return;
@@ -133,30 +142,33 @@ export default function NewChapterPage() {
   return (
     <div className="page">
       <nav className="crumbs">
-        <Link to="/">المشاريع</Link> › <Link to={`/projects/${projectId}`}>{project?.title ?? "…"}</Link> ›{" "}
-        <span>فصل جديد</span>
+        <Link to="/">{tr("المشاريع", "Projects")}</Link> › <Link to={`/projects/${projectId}`}>{project?.title ?? "…"}</Link> ›{" "}
+        <span>{tr("فصل جديد", "New chapter")}</span>
       </nav>
-      <h1 style={{ margin: "14px 0 18px" }}>إضافة فصل جديد</h1>
+      <h1 style={{ margin: "14px 0 18px" }}>{tr("إضافة فصل جديد", "Add a new chapter")}</h1>
       <div className="segmented">
         <button className={tab === "text" ? "on" : ""} onClick={() => setTab("text")}>
-          كتابة النص أو لصقه
+          {tr("كتابة النص أو لصقه", "Type or paste the text")}
         </button>
         <button className={tab === "files" ? "on" : ""} onClick={() => setTab("files")}>
-          رفع ملفات
+          {tr("رفع ملفات", "Upload files")}
         </button>
         <button className={tab === "mine" ? "on" : ""} onClick={() => setTab("mine")}>
-          فصل مع ترجمتي (للتعلّم)
+          {tr("فصل مع ترجمتي (للتعلّم)", "Chapter with my translation (for learning)")}
         </button>
       </div>
 
       <div className="newchapter">
         <div className="card form-card">
           <div className="field">
-            <label>عنوان الفصل{tab !== "text" && " (اختياري)"}</label>
+            <label>
+              {tr("عنوان الفصل", "Chapter title")}
+              {tab !== "text" && tr(" (اختياري)", " (optional)")}
+            </label>
             <input
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder={tab === "text" ? "الفصل 5" : "يُؤخذ من النص إن تُرك فارغاً"}
+              placeholder={tab === "text" ? tr("الفصل 5", "Chapter 5") : tr("يُؤخذ من النص إن تُرك فارغاً", "Taken from the text if left empty")}
               style={{ fontWeight: 600 }}
             />
           </div>
@@ -164,16 +176,18 @@ export default function NewChapterPage() {
           {tab === "mine" ? (
             <>
               <p className="muted" style={{ marginTop: 0 }}>
-                الصق الفصل الإنجليزي وترجمتك له. يترجم النموذج الفصل كالمعتاد، ثم نطابق فقرات ترجمتك مع
-                الفقرات الإنجليزية لتراجعها وتعتمدها؛ فيتعلّم البرنامج من الفرق بين مسودته وترجمتك.
+                {tr(
+                  "الصق الفصل الإنجليزي وترجمتك له. يترجم النموذج الفصل كالمعتاد، ثم نطابق فقرات ترجمتك مع الفقرات الإنجليزية لتراجعها وتعتمدها؛ فيتعلّم البرنامج من الفرق بين مسودته وترجمتك.",
+                  "Paste the English chapter and your translation of it. The model translates the chapter as usual, then your paragraphs are matched with the English ones for you to review and approve, so the app learns from the difference between its draft and your translation.",
+                )}
               </p>
               <div className="parallel-inputs">
                 <div className="field">
                   <label>
-                    النص الإنجليزي
+                    {tr("النص الإنجليزي", "English text")}
                     {inTauri() && (
                       <button className="btn small ghost" onClick={() => fromFile(setEnglish)}>
-                        <UploadIcon /> من ملف…
+                        <UploadIcon /> {tr("من ملف…", "From file…")}
                       </button>
                     )}
                   </label>
@@ -187,18 +201,19 @@ export default function NewChapterPage() {
                 </div>
                 <div className="field">
                   <label>
-                    ترجمتك العربية
+                    {tr("ترجمتك العربية", "Your Arabic translation")}
                     {inTauri() && (
                       <button className="btn small ghost" onClick={() => fromFile(setArabic)}>
-                        <UploadIcon /> من ملف…
+                        <UploadIcon /> {tr("من ملف…", "From file…")}
                       </button>
                     )}
                   </label>
                   <textarea
                     className="ar"
+                    dir="rtl"
                     rows={16}
                     value={arabic}
-                    placeholder="فقرة في كل سطر، أو فقرات يفصل بينها سطر فارغ"
+                    placeholder={tr("فقرة في كل سطر، أو فقرات يفصل بينها سطر فارغ", "One paragraph per line, or paragraphs separated by a blank line")}
                     onChange={(e) => setArabic(e.target.value)}
                   />
                 </div>
@@ -207,7 +222,10 @@ export default function NewChapterPage() {
           ) : tab === "text" ? (
             <>
               <p className="muted" style={{ marginTop: 0 }}>
-                أضف الفصل مقطعاً مقطعاً، أو الصق الفصل كاملاً في المقطع الأول وسنقسّمه إلى فقرات تلقائياً.
+                {tr(
+                  "أضف الفصل مقطعاً مقطعاً، أو الصق الفصل كاملاً في المقطع الأول وسنقسّمه إلى فقرات تلقائياً.",
+                  "Add the chapter section by section, or paste the whole chapter into the first section and it will be split into paragraphs automatically.",
+                )}
               </p>
               {sections.map((text, i) => (
                 <div className="section-row" key={i}>
@@ -217,12 +235,12 @@ export default function NewChapterPage() {
                     rows={3}
                     value={text}
                     placeholder={`Section ${i + 1} in English…`}
-                    aria-label={`المقطع ${i + 1} بالإنجليزية`}
+                    aria-label={tr(`المقطع ${i + 1} بالإنجليزية`, `Section ${i + 1} in English`)}
                     onChange={(e) => setSections((s) => s.map((x, j) => (j === i ? e.target.value : x)))}
                   />
                   <button
                     className="btn small icon-danger"
-                    title="حذف المقطع"
+                    title={tr("حذف المقطع", "Delete section")}
                     disabled={sections.length === 1}
                     onClick={() => setSections((s) => s.filter((_, j) => j !== i))}
                   >
@@ -231,7 +249,7 @@ export default function NewChapterPage() {
                 </div>
               ))}
               <button className="btn" onClick={() => setSections((s) => [...s, ""])}>
-                <PlusIcon /> إضافة مقطع
+                <PlusIcon /> {tr("إضافة مقطع", "Add section")}
               </button>
             </>
           ) : (
@@ -245,7 +263,7 @@ export default function NewChapterPage() {
                       if (picked.length) setPaths((p) => [...new Set([...p, ...picked])]);
                     }}
                   >
-                    <UploadIcon /> اختيار ملفات…
+                    <UploadIcon /> {tr("اختيار ملفات…", "Choose files…")}
                   </button>
                 ) : (
                   <>
@@ -261,7 +279,7 @@ export default function NewChapterPage() {
                       disabled={!manualPath.trim()}
                       onClick={() => (setPaths((p) => [...p, manualPath.trim()]), setManualPath(""))}
                     >
-                      إضافة
+                      {tr("إضافة", "Add")}
                     </button>
                   </>
                 )}
@@ -270,22 +288,24 @@ export default function NewChapterPage() {
                 <div className="file-row" key={p}>
                   <span className="seg-num">{i + 1}</span>
                   <span className="ltr" style={{ flex: 1 }}>{baseName(p)}</span>
-                  <button className="btn small ghost" title="إزالة" onClick={() => setPaths((x) => x.filter((y) => y !== p))}>
+                  <button className="btn small ghost" title={tr("إزالة", "Remove")} onClick={() => setPaths((x) => x.filter((y) => y !== p))}>
                     ×
                   </button>
                 </div>
               ))}
               {!sortedPaths.length && (
-                <p className="muted">TXT أو DOCX أو صور (PNG/JPG/WebP). تُرتَّب الملفات حسب أسمائها.</p>
+                <p className="muted">
+                  {tr("TXT أو DOCX أو صور (PNG/JPG/WebP). تُرتَّب الملفات حسب أسمائها.", "TXT, DOCX or images (PNG/JPG/WebP). Files are ordered by name.")}
+                </p>
               )}
               <div className="radios">
                 <label>
                   <input type="radio" checked={mode === "chapter_per_file"} onChange={() => setMode("chapter_per_file")} />
-                  فصل لكل ملف
+                  {tr("فصل لكل ملف", "One chapter per file")}
                 </label>
                 <label>
                   <input type="radio" checked={mode === "one_chapter"} onChange={() => setMode("one_chapter")} />
-                  كل الملفات فصل واحد (مثل صفحات فصل مصوَّرة)
+                  {tr("كل الملفات فصل واحد (مثل صفحات فصل مصوَّرة)", "All files are one chapter (like photographed pages of a chapter)")}
                 </label>
               </div>
               {log.length > 0 && <pre className="import-log">{log.join("\n")}</pre>}
@@ -295,24 +315,33 @@ export default function NewChapterPage() {
           {error && <div className="error-box">{error}</div>}
           <div className="form-actions">
             <button className="btn primary" disabled={!canSubmit} onClick={() => submit(true)}>
-              {busy ? "جارٍ الإضافة…" : tab === "mine" ? "إضافة ومطابقة الفقرات" : "إضافة وبدء الترجمة"}
+              {busy
+                ? tr("جارٍ الإضافة…", "Adding…")
+                : tab === "mine"
+                  ? tr("إضافة ومطابقة الفقرات", "Add and match paragraphs")
+                  : tr("إضافة وبدء الترجمة", "Add and start translating")}
             </button>
             {tab !== "mine" && (
               <button className="btn" disabled={!canSubmit} onClick={() => submit(false)}>
-                إضافة فقط
+                {tr("إضافة فقط", "Add only")}
               </button>
             )}
             <Link to={`/projects/${projectId}`} className="muted" style={{ textDecoration: "none" }}>
-              إلغاء
+              {tr("إلغاء", "Cancel")}
             </Link>
           </div>
         </div>
 
         <aside className="card aside-card">
-          <h4>ماذا يحدث بعد الإضافة؟</h4>
-          <p>النص المكتوب أو ملفات TXT وDOCX تُقسَّم إلى مقاطع مباشرة.</p>
-          <p>الصور (لقطات الشاشة أو صفحات مصوَّرة) يقرؤها نموذج الرؤية صورةً صورة.</p>
-          <p>يمكنك مراجعة النص المستخرج وتصحيحه قبل الترجمة.</p>
+          <h4>{tr("ماذا يحدث بعد الإضافة؟", "What happens after adding?")}</h4>
+          <p>{tr("النص المكتوب أو ملفات TXT وDOCX تُقسَّم إلى مقاطع مباشرة.", "Typed text and TXT/DOCX files are split into sections right away.")}</p>
+          <p>
+            {tr(
+              "الصور (لقطات الشاشة أو صفحات مصوَّرة) يقرؤها نموذج الرؤية صورةً صورة.",
+              "Images (screenshots or photographed pages) are read by the vision model one by one.",
+            )}
+          </p>
+          <p>{tr("يمكنك مراجعة النص المستخرج وتصحيحه قبل الترجمة.", "You can review and correct the extracted text before translating.")}</p>
         </aside>
       </div>
     </div>

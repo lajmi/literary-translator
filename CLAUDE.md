@@ -499,6 +499,15 @@ The app is the Arabic RTL UI from the approved design (`مترجم أدبي — 
 - **Offline:** fonts are bundled with @fontsource (Amiri for Arabic text, IBM Plex Sans
   Arabic for the UI, Source Serif 4 for English). The CSP in `tauri.conf.json` allows
   only the app, Tauri IPC and the local engine. No CDN, ever.
+- **Interface language** (`src/i18n.tsx`): Arabic (default, RTL) or English (LTR), switched in
+  the sidebar, Settings → About and the first-run wizard; kept in localStorage `lt.lang`. Every
+  UI string is written in place as `tr("عربي", "English")`, with no key catalogue; **new UI text
+  needs both**. Labels in module-level constants must be functions or getters, because `tr()`
+  runs at render time (switching remounts the screens under `LanguageRoot`). Dates use
+  `locale()`. Only the interface changes: Arabic content stays RTL (`.seg .ar`, `.ar-text`,
+  `dir="rtl"` on Arabic textareas; see "interface language" in `styles.css`), and CSS uses
+  logical values (`start`/`end`, `inset-inline-*`). In English the editor puts the English
+  source on the left.
 - **Keyboard:** Up/Down select, Enter edit, Ctrl+Enter approve, Esc cancel edit.
 - Dependencies allowed: react, react-router, @tanstack/react-query, @fontsource/*, Tauri
   API and the dialog, opener, updater and process plugins. Ask before adding others; no UI framework (plain CSS).
