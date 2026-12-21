@@ -46,6 +46,8 @@ export function sourceLabel(type: string | null, pages: number): string {
   switch (type) {
     case "text":
       return "نص مكتوب";
+    case "parallel":
+      return "مع ترجمتي";
     case "txt":
       return "TXT";
     case "docx":

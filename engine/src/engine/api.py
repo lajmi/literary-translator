@@ -18,7 +18,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from engine import __version__, backup, db, importing, ocr, pipeline
+from engine import __version__, backup, db, importing, ocr, ollama_admin, pipeline
+from engine.api_align import register_align_routes
 from engine.api_export import register_export_routes
 from engine.api_learning import Learner, register_learning_routes
 from engine.api_memory import register_memory_routes
@@ -33,6 +34,7 @@ from engine.memory.examples import make_finder
 from engine.memory.postchapter import after_chapter
 from engine.ollama_admin import PullManager
 from engine.ollama_install import OllamaInstaller
+from engine.translation_jobs import TranslationJob, TranslationQueue
 from engine.translator.ollama_client import (
     ModelNotFoundError,
     OllamaClient,
@@ -107,6 +109,8 @@ class ChapterOut(BaseModel):
 
 class ChapterDetail(ChapterOut):
     segments: list[SegmentOut]
+    # the user's own translation (``api_align``): waiting for review, or approved
+    reference: Literal["pending", "applied"] | None = None
 
 
 def purge_trash(settings: Settings, days: int = db.TRASH_DAYS) -> int:
@@ -122,9 +126,11 @@ def create_app(
     settings: Settings | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
     installer: OllamaInstaller | None = None,
+    unload_on_exit: bool = False,
 ) -> FastAPI:
     """Build the app. ``transport`` lets tests mock Ollama, ``installer`` the
-    download of Ollama itself."""
+    download of Ollama itself. ``unload_on_exit`` (the desktop app): free the
+    models' memory in Ollama when the engine stops."""
     settings = LiveSettings(settings or Settings.load())
     jobs = Jobs()
 
@@ -143,8 +149,12 @@ def create_app(
         task = asyncio.create_task(daily_backups())
         yield
         task.cancel()
+        await translations.close()
         await pulls.close()
         await ollama_installer.close()
+        if unload_on_exit:
+            mine = [settings.model, settings.vision_model, settings.embed_model]
+            await ollama_admin.unload_models(ollama(), mine)
 
     app = FastAPI(title="literary-translator engine", version=__version__, lifespan=lifespan)
 
@@ -327,10 +337,12 @@ def create_app(
                 raise HTTPException(404, f"chapter {chapter_id} not found")
             segs = db.list_segments(conn, chapter_id)
             has_image = db.chapter_image(conn, chapter_id) is not None
+            ref = db.get_reference(conn, chapter_id)
         return ChapterDetail(
             **vars(ch),
             segment_count=len(segs),
             has_image=has_image,
+            reference=None if ref is None else ("applied" if ref["applied_at"] else "pending"),
             segments=[segment_out(s) for s in segs],
         )
 
@@ -387,6 +399,71 @@ def create_app(
 
         return StreamingResponse(events(), media_type="application/x-ndjson")
 
+    # --- background translation (the app): goes on when the screen changes ---
+
+    async def run_translation(job: TranslationJob) -> None:
+        client = ollama()
+        with jobs.job("translation"), open_db() as conn:
+            chapter = db.get_chapter(conn, job.chapter_id)
+            if chapter is None:
+                raise RuntimeError("the chapter was deleted")
+            finder = make_finder(conn, settings, chapter.project_id, transport=transport)
+            async for ev in pipeline.translate_chapter(
+                conn,
+                client,
+                job.chapter_id,
+                retranslate=job.retranslate,
+                context_budget=settings.context_budget,
+                finder=finder,
+            ):
+                job.feed(ev)
+            after = await after_chapter(conn, client, job.chapter_id, extract=True, summarize=True)
+            if after.ran:
+                job.memory = {
+                    "suggestions": len(after.extract.stored) if after.extract else 0,
+                    "summary": after.summary is not None,
+                }
+
+    translations = TranslationQueue(run_translation)
+
+    @app.post("/chapters/{chapter_id}/translation", status_code=202)
+    async def start_translation(chapter_id: int, retranslate: bool = False) -> dict:
+        """Queue the chapter's translation in the engine and return at once; follow it
+        with GET /translations. The pending and failed segments (all with retranslate)."""
+        with open_db() as conn:
+            chapter = db.get_chapter(conn, chapter_id)
+            if chapter is None:
+                raise HTTPException(404, f"chapter {chapter_id} not found")
+            todo = {
+                s.position
+                for s in db.list_segments(conn, chapter_id)
+                if retranslate or s.status in ("pending", "failed")
+            }
+        try:
+            await ollama().check()
+        except OllamaError as exc:
+            raise HTTPException(503, str(exc)) from exc
+        job = TranslationJob(
+            chapter_id=chapter_id,
+            project_id=chapter.project_id,
+            chapter_title=chapter.title,
+            retranslate=retranslate,
+            total=len(todo),
+            remaining=todo,
+        )
+        return translations.add(job).to_dict()
+
+    @app.get("/translations")
+    async def list_translations() -> list[dict]:
+        """Queued, running and recently finished chapter translations."""
+        return [j.to_dict() for j in translations.list()]
+
+    @app.delete("/chapters/{chapter_id}/translation", status_code=204)
+    async def stop_translation(chapter_id: int) -> None:
+        """Stop it (segments already translated stay), or take it out of the queue."""
+        if await translations.cancel(chapter_id) is None:
+            raise HTTPException(404, f"no translation of chapter {chapter_id}")
+
     pulls = PullManager(ollama)
 
     async def ollama_running() -> bool:
@@ -401,6 +478,7 @@ def create_app(
     register_memory_routes(app, open_db, ollama, settings)
     register_segment_routes(app, open_db, ollama, settings, learner, jobs)
     register_learning_routes(app, open_db, settings, learner)
+    register_align_routes(app, open_db, learner)
     register_export_routes(app, open_db)
     register_system_routes(app, settings, ollama, pulls, jobs, ollama_installer)
     return app

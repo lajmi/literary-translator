@@ -61,4 +61,9 @@ programs frozen with PyInstaller), restore it from quarantine and report it.
 See [CLAUDE.md](CLAUDE.md). Releasing: set the version with
 `npm version X.Y.Z --no-git-tag-version` in `app/` (the only place it is kept), commit, and
 push the tag `vX.Y.Z`. GitHub Actions builds the installers into a draft release. Before
-publishing it, go through [docs/windows-test.md](docs/windows-test.md).
+publishing it, go through [docs/windows-test.md](docs/windows-test.md). Publishing the draft is
+what makes "check for updates" in installed apps offer the new version.
+
+Updates are signed. The workflow needs the repository secret `TAURI_SIGNING_PRIVATE_KEY` (the
+content of the updater private key; its public half is in `app/src-tauri/tauri.conf.json`).
+Losing the private key means installed apps can no longer be updated automatically.

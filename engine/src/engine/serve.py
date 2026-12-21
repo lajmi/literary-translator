@@ -93,7 +93,7 @@ def serve(settings: Settings, port: int, sidecar: bool = False) -> int:
         from engine.api import create_app  # slow import: after the first handshake line
 
         config = uvicorn.Config(
-            create_app(settings),
+            create_app(settings, unload_on_exit=sidecar),
             log_config=None if sidecar else uvicorn.config.LOGGING_CONFIG,
             access_log=not sidecar,
             timeout_graceful_shutdown=GRACEFUL_SECONDS,

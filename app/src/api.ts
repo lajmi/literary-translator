@@ -79,6 +79,8 @@ export interface ChapterDetail {
   segment_count: number;
   has_image: boolean;
   segments: Segment[];
+  /** the user's own translation (added for learning): to review, or approved */
+  reference: "pending" | "applied" | null;
 }
 
 export interface ChapterProgress {
@@ -296,6 +298,31 @@ export interface ChapterRow {
   counts: Partial<Record<SegmentStatus, number>>;
   created_at: string;
   updated_at: string | null;
+}
+
+/** A chapter translation running in the engine (goes on when the screen changes). */
+export interface TranslationJob {
+  chapter_id: number;
+  project_id: number;
+  chapter_title: string;
+  retranslate: boolean;
+  state: "queued" | "running" | "done" | "failed" | "cancelled";
+  total: number;
+  done: number;
+  failed: number;
+  remaining: number[]; // positions not translated yet
+  error: string | null;
+  memory: { suggestions: number; summary: boolean } | null;
+  queued_at: string;
+  finished_at: string | null;
+}
+
+export interface TrashedProject {
+  id: number;
+  title: string;
+  deleted_at: string;
+  days_left: number;
+  chapters: number; // chapters deleted along with it (restored with it)
 }
 
 export interface TrashedChapter {

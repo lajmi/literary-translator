@@ -1,5 +1,7 @@
 """REST endpoints for the per-novel memory, registered by ``api.create_app``.
 
+    /projects/{pid}/memory/rename/preview               POST {"old", "new"}: what would change
+    /projects/{pid}/memory/rename                       POST {"old", "new"}: rewrite translations
     /projects/{pid}/memory/suggestions                  GET
     /projects/{pid}/memory/suggestions/{sid}/approve    POST {"ar"?, "gender"?}
     /projects/{pid}/memory/suggestions/{sid}/reject     POST
@@ -31,7 +33,7 @@ from pydantic import BaseModel
 
 from engine import db, pipeline
 from engine.config import Settings
-from engine.memory import csvio, extract, store
+from engine.memory import csvio, extract, rename, store
 from engine.memory.context import build_context, load_memory
 from engine.memory.summary import SummaryError, summarize_chapter
 from engine.translator.ollama_client import OllamaClient, OllamaError
@@ -44,6 +46,11 @@ GlobalKind = Literal["phrasebook", "style"]
 
 class PathIn(BaseModel):
     path: str
+
+
+class RenameIn(BaseModel):
+    old: str
+    new: str
 
 
 class ApproveIn(BaseModel):
@@ -146,6 +153,33 @@ def register_memory_routes(
             except csvio.CsvImportError as exc:
                 raise HTTPException(422, {"errors": exc.errors}) from exc
         return {"added": r.added, "updated": r.updated}
+
+    # --- a changed form applied to existing translations (before /{kind}) -------
+
+    def rename_changes(conn, pid: int, body: RenameIn) -> list[rename.Change]:
+        project_or_404(conn, pid)
+        return rename.find_changes(conn, pid, body.old, body.new)
+
+    def rename_counts(changes: list[rename.Change]) -> dict:
+        return {
+            "segments": len(changes),
+            "occurrences": sum(c.count for c in changes),
+            "chapters": len({c.chapter_id for c in changes}),
+            "human": sum(c.human for c in changes),
+        }
+
+    @app.post("/projects/{pid}/memory/rename/preview")
+    def rename_preview(pid: int, body: RenameIn) -> dict:
+        with open_db() as conn:
+            changes = rename_changes(conn, pid, body)
+        return {**rename_counts(changes), "examples": [rename.snippet(c) for c in changes[:3]]}
+
+    @app.post("/projects/{pid}/memory/rename")
+    def rename_apply(pid: int, body: RenameIn) -> dict:
+        with open_db() as conn:
+            changes = rename_changes(conn, pid, body)
+            rename.apply_changes(conn, changes)
+        return {**rename_counts(changes), "segment_ids": [c.segment_id for c in changes]}
 
     # --- suggestions (registered before /{kind} so "suggestions" isn't a kind) ---
 

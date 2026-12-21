@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import shutil
 import sys
@@ -22,6 +23,9 @@ import httpx
 from engine.config import LiveSettings, Settings
 from engine.translator.ollama_client import OllamaClient, OllamaError, is_remote_model
 
+log = logging.getLogger(__name__)
+
+UNLOAD_TIMEOUT = 1.5  # seconds: graceful shutdown (2 s) + this < the forced exit (4 s)
 ROLES = {"translation": "model", "vision": "vision_model", "embedding": "embed_model"}
 # download sizes shown before a model is installed (bytes, from the Ollama library)
 KNOWN_SIZES = {
@@ -276,3 +280,31 @@ async def delete_model(client: OllamaClient, model: str) -> None:
         raise KeyError(f"model {model} is not installed")
     if resp.status_code >= 400:
         raise OllamaError(f"Ollama returned HTTP {resp.status_code}: {resp.text}")
+
+
+async def unload_models(client: OllamaClient, models: list[str]) -> list[str]:
+    """Free the memory of ``models`` that Ollama has loaded (``keep_alive: 0``), so
+    closing the app frees the graphics card at once instead of after Ollama's idle
+    timeout. Models of other programs stay. Never raises; gives up after
+    ``UNLOAD_TIMEOUT``. Returns the names unloaded."""
+    unloaded: list[str] = []
+
+    async def run() -> None:
+        async with httpx.AsyncClient(
+            base_url=client.base_url, timeout=UNLOAD_TIMEOUT, transport=client.transport
+        ) as http:
+            resp = await http.get("/api/ps")
+            resp.raise_for_status()
+            for entry in resp.json().get("models", []):
+                name = entry.get("name", "")
+                if any(same_model(name, m) for m in models):
+                    await http.post("/api/generate", json={"model": name, "keep_alive": 0})
+                    unloaded.append(name)
+
+    try:
+        await asyncio.wait_for(run(), UNLOAD_TIMEOUT)
+    except Exception as exc:  # Ollama gone, slow or old: nothing to free
+        log.info("could not unload the models: %s", exc)
+    if unloaded:
+        log.info("unloaded %s", ", ".join(unloaded))
+    return unloaded

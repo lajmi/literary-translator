@@ -1,5 +1,11 @@
 # Installers for tags v*: Windows (NSIS) and Linux (deb, AppImage), as a draft release.
 # The version is app/package.json; the tag must match it.
+#
+# Updates: the NSIS installer and the AppImage are signed with the updater key
+# (secret TAURI_SIGNING_PRIVATE_KEY; its public half is in tauri.conf.json), and the
+# draft release also holds their .sig files and latest.json. The app's "check for
+# updates" reads releases/latest/download/latest.json, so an update reaches users only
+# once the draft is published.
 name: Release
 
 on:
@@ -63,10 +69,17 @@ jobs:
         working-directory: app
       - name: Installers
         working-directory: app
+        shell: bash
         env:
           NO_STRIP: "1" # stripping would damage the bundled engine's libraries
           APPIMAGE_EXTRACT_AND_RUN: "1" # no FUSE on the runner
-        run: npm run package
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "::error::secret TAURI_SIGNING_PRIVATE_KEY is missing (updates must be signed)"; exit 1
+          fi
+          npm run package
       - name: Sizes
         shell: bash
         run: ls -l app/src-tauri/target/release/bundle/{nsis,deb,appimage}/*.{exe,deb,AppImage} 2>/dev/null | tee -a "$GITHUB_STEP_SUMMARY" || true
@@ -76,8 +89,10 @@ jobs:
           if-no-files-found: error
           path: |
             app/src-tauri/target/release/bundle/nsis/*.exe
+            app/src-tauri/target/release/bundle/nsis/*.exe.sig
             app/src-tauri/target/release/bundle/deb/*.deb
             app/src-tauri/target/release/bundle/appimage/*.AppImage
+            app/src-tauri/target/release/bundle/appimage/*.AppImage.sig
 
   install-test:
     name: install, run, uninstall (Windows)
@@ -92,7 +107,7 @@ jobs:
       - name: Install, start, check, close, uninstall
         shell: pwsh
         run: |
-          $installer = (Get-ChildItem installers -Recurse -Filter *.exe | Select-Object -First 1).FullName
+          $installer = (Get-ChildItem installers -Recurse -Filter *-setup.exe | Select-Object -First 1).FullName
           ./packaging/windows-install-test.ps1 -Installer $installer
 
   release:
@@ -107,11 +122,24 @@ jobs:
         with:
           path: installers
           merge-multiple: true
-      - name: Create a draft release with the installers
+      - uses: actions/checkout@v4
+        with:
+          path: src
+          sparse-checkout: packaging
+      - name: Asset names without spaces (GitHub would rename them), checksums, latest.json
+        run: |
+          mkdir out
+          find installers -type f | while read -r f; do
+            cp "$f" "out/$(basename "$f" | tr ' ' '.')"
+          done
+          (cd out && sha256sum $(ls | grep -v '\.sig$') > SHA256SUMS.txt)
+          python3 src/packaging/latest_json.py out "$GITHUB_REF_NAME" \
+            "https://github.com/${{ github.repository }}/releases/download/$GITHUB_REF_NAME" \
+            > out/latest.json
+          cat out/latest.json
+      - name: Draft release (installers, signatures, latest.json)
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          find installers -type f -print0 | xargs -0 sha256sum | sed 's# installers/.*/# #' > SHA256SUMS.txt
-          find installers -type f -print0 | xargs -0 gh release create "$GITHUB_REF_NAME" \
-            --draft --title "$GITHUB_REF_NAME" --generate-notes SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --draft --title "$GITHUB_REF_NAME" --generate-notes out/*

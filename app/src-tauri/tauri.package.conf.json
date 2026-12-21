@@ -3,6 +3,7 @@
   "bundle": {
     "resources": {
       "../../engine/dist/lt-engine/": "engine/"
-    }
+    },
+    "createUpdaterArtifacts": true
   }
 }

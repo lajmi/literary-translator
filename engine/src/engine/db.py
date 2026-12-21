@@ -331,6 +331,23 @@ MIGRATIONS: list[str] = [
         DELETE FROM search_ar WHERE rowid = OLD.id;
     END;
     """,
+    # 11: projects can be deleted (trash, like chapters): deleting one moves its
+    # visible chapters to the trash with the same deleted_at, so restoring it brings
+    # back exactly those. Nothing is ever removed (learning data).
+    """
+    ALTER TABLE projects ADD COLUMN deleted_at TEXT;
+    ALTER TABLE projects ADD COLUMN purged_at TEXT;
+    """,
+    # 12: the user's own Arabic translation of a chapter, kept as given until it is
+    # aligned with the English paragraphs and approved (``engine.align``).
+    """
+    CREATE TABLE chapter_references (
+        chapter_id INTEGER PRIMARY KEY REFERENCES chapters(id),
+        text TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        applied_at TEXT
+    );
+    """,
 ]
 
 
@@ -474,6 +491,7 @@ def migrate(conn: sqlite3.Connection, backup_of: Path | None = None) -> None:
 
 
 _PROJECT_COLS = "id, title, created_at, original_title, author"
+TRASH_DAYS = 30  # deleted chapters and projects can be restored for this long
 
 
 def create_project(
@@ -490,15 +508,111 @@ def create_project(
 
 
 def get_project(conn: sqlite3.Connection, project_id: int) -> Project | None:
+    """A visible project (not in the trash)."""
     row = conn.execute(
-        f"SELECT {_PROJECT_COLS} FROM projects WHERE id = ?", (project_id,)
+        f"SELECT {_PROJECT_COLS} FROM projects WHERE id = ? AND deleted_at IS NULL",
+        (project_id,),
     ).fetchone()
     return Project(**row) if row else None
 
 
 def list_projects(conn: sqlite3.Connection) -> list[Project]:
-    rows = conn.execute(f"SELECT {_PROJECT_COLS} FROM projects ORDER BY id").fetchall()
+    rows = conn.execute(
+        f"SELECT {_PROJECT_COLS} FROM projects WHERE deleted_at IS NULL ORDER BY id"
+    ).fetchall()
     return [Project(**r) for r in rows]
+
+
+def update_project(
+    conn: sqlite3.Connection,
+    project_id: int,
+    *,
+    title: str | None = None,
+    original_title: str | None = None,
+    author: str | None = None,
+) -> Project:
+    """Change a visible project's title, original title or author (None: unchanged)."""
+    changes = {
+        k: v.strip()
+        for k, v in (("title", title), ("original_title", original_title), ("author", author))
+        if v is not None
+    }
+    if changes.get("title") == "":
+        raise ValueError("the title can't be empty")
+    with conn:
+        if changes:
+            sets = ", ".join(f"{k} = ?" for k in changes)
+            conn.execute(
+                f"UPDATE projects SET {sets} WHERE id = ? AND deleted_at IS NULL",
+                [*changes.values(), project_id],
+            )
+    project = get_project(conn, project_id)
+    if project is None:
+        raise KeyError(f"project {project_id} not found")
+    return project
+
+
+def delete_project(conn: sqlite3.Connection, project_id: int) -> None:
+    """Move a project to the trash with its visible chapters (rows, memory and
+    revisions kept). Its chapters get the project's deleted_at, which tells them
+    apart from chapters that were already in the trash."""
+    with write_transaction(conn):
+        # milliseconds: chapters deleted on their own have whole seconds, so a chapter
+        # deleted just before its project can't share this stamp
+        stamp = conn.execute("SELECT strftime('%Y-%m-%d %H:%M:%f', 'now')").fetchone()[0]
+        cur = conn.execute(
+            "UPDATE projects SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL",
+            (stamp, project_id),
+        )
+        if cur.rowcount == 0:
+            raise KeyError(f"project {project_id} not found")
+        conn.execute(
+            "UPDATE chapters SET deleted_at = ? WHERE project_id = ? AND deleted_at IS NULL",
+            (stamp, project_id),
+        )
+
+
+def restore_project(conn: sqlite3.Connection, project_id: int) -> Project:
+    """Take a project out of the trash, with the chapters deleted along with it."""
+    with write_transaction(conn):
+        row = conn.execute(
+            "SELECT deleted_at FROM projects WHERE id = ? "
+            "AND deleted_at IS NOT NULL AND purged_at IS NULL",
+            (project_id,),
+        ).fetchone()
+        if row is None:
+            raise KeyError(f"project {project_id} is not in the trash")
+        conn.execute(
+            "UPDATE chapters SET deleted_at = NULL WHERE project_id = ? AND deleted_at = ? "
+            "AND purged_at IS NULL",
+            (project_id, row[0]),
+        )
+        conn.execute("UPDATE projects SET deleted_at = NULL WHERE id = ?", (project_id,))
+    project = get_project(conn, project_id)
+    assert project is not None
+    return project
+
+
+@dataclass(frozen=True)
+class TrashedProject:
+    id: int
+    title: str
+    deleted_at: str
+    days_left: int
+    chapters: int
+
+
+def list_deleted_projects(conn: sqlite3.Connection, days: int = TRASH_DAYS) -> list[TrashedProject]:
+    rows = conn.execute(
+        "SELECT p.id, p.title, p.deleted_at, "
+        "CAST(ROUND(? - (julianday('now') - julianday(p.deleted_at))) AS INTEGER) AS days_left, "
+        "(SELECT COUNT(*) FROM chapters c WHERE c.project_id = p.id "
+        " AND c.deleted_at = p.deleted_at AND c.purged_at IS NULL) AS chapters "
+        "FROM projects p WHERE p.deleted_at IS NOT NULL AND p.purged_at IS NULL "
+        "ORDER BY p.deleted_at DESC, p.id DESC",
+        (days,),
+    ).fetchall()
+    return [TrashedProject(**{**dict(r), "days_left": max(0, r["days_left"])}) for r in rows]
 
 
 # --- chapters & segments ----------------------------------------------------
@@ -686,6 +800,46 @@ def _add_revision(
         "VALUES (?, ?, ?, ?, ?, ?, ?)",
         (segment_id, before, after, source, model, action, source_snapshot),
     )
+
+
+def set_reference(conn: sqlite3.Connection, chapter_id: int, text: str) -> None:
+    """Store (or replace) the user's own translation of a chapter."""
+    with conn:
+        conn.execute(
+            "INSERT INTO chapter_references (chapter_id, text) VALUES (?, ?) "
+            "ON CONFLICT(chapter_id) DO UPDATE SET text = excluded.text, "
+            "created_at = datetime('now'), applied_at = NULL",
+            (chapter_id, text),
+        )
+
+
+def get_reference(conn: sqlite3.Connection, chapter_id: int) -> sqlite3.Row | None:
+    """``text``, ``created_at`` and ``applied_at`` of a chapter's own translation."""
+    return conn.execute(
+        "SELECT text, created_at, applied_at FROM chapter_references WHERE chapter_id = ?",
+        (chapter_id,),
+    ).fetchone()
+
+
+def mark_reference_applied(conn: sqlite3.Connection, chapter_id: int) -> None:
+    with conn:
+        conn.execute(
+            "UPDATE chapter_references SET applied_at = datetime('now') WHERE chapter_id = ?",
+            (chapter_id,),
+        )
+
+
+def add_revision(
+    conn: sqlite3.Connection,
+    segment_id: int,
+    before: str | None,
+    after: str | None,
+    source: str,
+    model: str | None = None,
+) -> None:
+    """A text revision written by a caller that changes a segment's text itself
+    (inside its own transaction), e.g. ``memory.rename``."""
+    _add_revision(conn, segment_id, before, after, source, model)
 
 
 def set_status(conn: sqlite3.Connection, segment_id: int, status: Status) -> None:
@@ -980,7 +1134,8 @@ def restore_chapter(conn: sqlite3.Connection, chapter_id: int) -> Chapter:
     with conn:
         cur = conn.execute(
             "UPDATE chapters SET deleted_at = NULL WHERE id = ? "
-            "AND deleted_at IS NOT NULL AND purged_at IS NULL",
+            "AND deleted_at IS NOT NULL AND purged_at IS NULL "
+            "AND project_id IN (SELECT id FROM projects WHERE deleted_at IS NULL)",
             (chapter_id,),
         )
     if cur.rowcount == 0:
@@ -999,9 +1154,6 @@ class TrashedChapter:
     days_left: int
 
 
-TRASH_DAYS = 30
-
-
 def list_trash(
     conn: sqlite3.Connection, project_id: int, days: int = TRASH_DAYS
 ) -> list[TrashedChapter]:
@@ -1016,7 +1168,7 @@ def list_trash(
 
 
 def purge_trash(conn: sqlite3.Connection, days: int = TRASH_DAYS) -> list[str]:
-    """Empty the trash of chapters deleted more than ``days`` ago: they can no
+    """Empty the trash of chapters (and projects) deleted more than ``days`` ago: they can no
     longer be listed or restored, but their segments and revisions are kept as
     learning data (Phase 5). Returns the page-image file names to delete."""
     with conn:
@@ -1028,6 +1180,11 @@ def purge_trash(conn: sqlite3.Connection, days: int = TRASH_DAYS) -> list[str]:
                 (days,),
             )
         ]
+        conn.execute(
+            "UPDATE projects SET purged_at = datetime('now') WHERE deleted_at IS NOT NULL "
+            "AND purged_at IS NULL AND julianday('now') - julianday(deleted_at) > ?",
+            (days,),
+        )
         if not ids:
             return []
         marks = ",".join("?" * len(ids))

@@ -2,8 +2,10 @@
 //!
 //! - Packaged app: the frozen engine is bundled as a resource folder (`engine/`). It is
 //!   a one-folder build, so it can't be a single-file `externalBin`.
-//! - `tauri dev`: the engine you run yourself (`uv run engine serve`, port 8765), or
-//!   the program in `LT_ENGINE_BIN`.
+//! - `tauri dev`: the program in `LT_ENGINE_BIN`; by default the engine of this
+//!   checkout (`engine/.venv`, made by `uv sync`), started and stopped like the packaged
+//!   one. `LT_ENGINE_BIN=external` (or no `.venv`): the engine you run yourself
+//!   (`uv run engine serve`, port 8765).
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -45,9 +47,25 @@ pub struct Status {
     managed: bool,
 }
 
+/// The engine of this checkout: `engine/.venv`'s console script (editable install, so
+/// it runs the current sources).
+fn dev_engine() -> Option<PathBuf> {
+    let venv = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../engine/.venv");
+    let script = if cfg!(windows) {
+        venv.join("Scripts/engine.exe")
+    } else {
+        venv.join("bin/engine")
+    };
+    script.is_file().then_some(script)
+}
+
 fn program(app: &AppHandle) -> Option<PathBuf> {
     if cfg!(debug_assertions) {
-        return std::env::var_os("LT_ENGINE_BIN").map(PathBuf::from);
+        return match std::env::var_os("LT_ENGINE_BIN") {
+            Some(value) if value == "external" => None,
+            Some(value) => Some(PathBuf::from(value)),
+            None => dev_engine(),
+        };
     }
     let name = if cfg!(windows) {
         "engine/lt-engine.exe"

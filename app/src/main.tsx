@@ -17,6 +17,7 @@ import { createHashRouter, RouterProvider } from "react-router";
 import Boot from "./components/Boot";
 import Layout from "./components/Layout";
 import { ToastProvider } from "./components/Toast";
+import AlignPage from "./pages/AlignPage";
 import EditorPage, { EditorIndex } from "./pages/EditorPage";
 import MemoryPage, { MemoryIndex } from "./pages/MemoryPage";
 import NewChapterPage from "./pages/NewChapterPage";
@@ -40,6 +41,7 @@ const router = createHashRouter([
       { path: "/projects/:projectId/chapters/new", element: <NewChapterPage /> },
       { path: "/editor", element: <EditorIndex /> },
       { path: "/editor/:projectId/:chapterId?", element: <EditorPage /> },
+      { path: "/align/:projectId/:chapterId", element: <AlignPage /> },
       { path: "/memory", element: <MemoryIndex /> },
       { path: "/memory/:projectId", element: <MemoryPage /> },
       { path: "/settings", element: <SettingsPage /> },

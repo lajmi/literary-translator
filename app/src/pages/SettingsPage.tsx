@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useSearchParams } from "react-router";
 import { get, type About, type EngineSettings } from "../api";
+import AppUpdate from "../components/AppUpdate";
 import { AddModel, DefaultModels, InstalledModels, LoadedModels, RequiredModels, usePulls } from "../components/ModelManager";
 import { OllamaMissing, useOllama } from "../components/Ollama";
 import { apiBase, openLogsFolder } from "../config";
@@ -84,6 +85,7 @@ function AboutSection() {
         </button>
       </div>
       {error && <div className="error-box">{error}</div>}
+      <AppUpdate current={about.data?.version} />
     </>
   );
 }

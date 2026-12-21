@@ -2,13 +2,14 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { del, get, post, type ChapterRow, type TrashedChapter } from "../api";
-import { PlusIcon, SearchIcon, TrashIcon } from "../components/Icons";
+import { PlusIcon, RefreshIcon, SearchIcon, TrashIcon } from "../components/Icons";
 import Modal from "../components/Modal";
 import { useToast } from "../components/Toast";
 import { chapters as chaptersLabel, dateOf, relativeDay, sourceLabel } from "../lib/arabic";
 import ExportDialog from "./export/ExportDialog";
 import EditRateChart from "./learning/EditRateChart";
 import SearchResultsList from "./search/SearchResults";
+import { isActive, TranslationPill, useTranslations } from "../lib/translations";
 import { useProjects } from "./ProjectsPage";
 
 export function useChapterRows(projectId: number) {
@@ -79,8 +80,12 @@ export default function ProjectPage() {
   const projects = useProjects();
   const project = projects.data?.find((p) => p.id === projectId);
   const rows = useChapterRows(projectId);
+  const jobs = useTranslations();
   const [confirming, setConfirming] = useState<number | null>(null);
   const [showTrash, setShowTrash] = useState(false);
+  const [picked, setPicked] = useState<Set<number>>(new Set()); // chapters ticked for translation
+  const [queueing, setQueueing] = useState(false);
+  const [queueError, setQueueError] = useState<string | null>(null);
   const [params] = useSearchParams(); // ?q=<search>, ?export=1: deep links
   const [showExport, setShowExport] = useState(params.get("export") === "1");
   const [query, setQuery] = useState(params.get("q") ?? "");
@@ -109,6 +114,42 @@ export default function ProjectPage() {
   const lastChange = list.map((r) => r.updated_at ?? r.created_at).sort().pop();
   const byline = [project.original_title, project.author].filter(Boolean).join(" · ");
   const openChapter = (id: number) => navigate(`/editor/${project.id}/${id}`);
+  const activeJob = (id: number) => jobs.data?.find((j) => j.chapter_id === id && isActive(j));
+  const untranslated = (r: ChapterRow) => (r.counts.pending ?? 0) + (r.counts.failed ?? 0);
+  const canQueue = list.filter((r) => untranslated(r) > 0 && !activeJob(r.id));
+  const running = list.filter((r) => activeJob(r.id));
+  const toggle = (id: number) =>
+    setPicked((s) => {
+      const next = new Set(s);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+  /** Queue chapters in table order: the engine translates them one after another, and
+   * goes on whatever page is open. */
+  const queue = async (ids: number[]) => {
+    setQueueing(true);
+    setQueueError(null);
+    let added = 0;
+    try {
+      for (const r of list) {
+        if (!ids.includes(r.id)) continue;
+        await post(`/chapters/${r.id}/translation`);
+        added += 1;
+      }
+      setPicked(new Set());
+      if (added > 1) toast({ message: `أُضيف ${added} فصول إلى قائمة الترجمة؛ تُترجم واحداً بعد الآخر.` });
+    } catch (err) {
+      setQueueError(`تعذّر بدء الترجمة: ${(err as Error).message}`);
+    } finally {
+      setQueueing(false);
+      qc.invalidateQueries({ queryKey: ["translations"] });
+    }
+  };
+  const stop = async (ids: number[]) => {
+    await Promise.all(ids.map((id) => del(`/chapters/${id}/translation`).catch(() => undefined)));
+    qc.invalidateQueries({ queryKey: ["translations"] });
+  };
+  const pickedIds = [...picked].filter((id) => canQueue.some((r) => r.id === id));
 
   return (
     <div className="page">
@@ -150,10 +191,50 @@ export default function ProjectPage() {
         </div>
       )}
 
+      {(canQueue.length > 0 || running.length > 0) && (
+        <div className="translate-bar">
+          {pickedIds.length > 0 ? (
+            <>
+              <button className="btn primary" disabled={queueing} onClick={() => queue(pickedIds)}>
+                <RefreshIcon /> ترجمة الفصول المحددة ({pickedIds.length})
+              </button>
+              <button className="btn" onClick={() => setPicked(new Set())}>
+                إلغاء التحديد
+              </button>
+            </>
+          ) : (
+            canQueue.length > 0 && (
+              <button className="btn primary" disabled={queueing} onClick={() => queue(canQueue.map((r) => r.id))}>
+                <RefreshIcon /> ترجمة كل الفصول غير المترجمة ({canQueue.length})
+              </button>
+            )
+          )}
+          {running.length > 0 && (
+            <button className="btn" onClick={() => stop(running.map((r) => r.id))}>
+              إيقاف الترجمة ({running.length})
+            </button>
+          )}
+          <span className="muted" style={{ fontSize: 12.5 }}>
+            حدّد فصولاً بالمربعات، أو ترجم فصلاً واحداً من زرّه. تُترجم الفصول واحداً بعد الآخر.
+          </span>
+        </div>
+      )}
+      {queueError && <div className="error-box">{queueError}</div>}
+
       <div className="card" style={{ overflow: "hidden" }}>
         <table className="data">
           <thead>
             <tr>
+              <th style={{ width: 36 }}>
+                <input
+                  type="checkbox"
+                  aria-label="تحديد كل الفصول غير المترجمة"
+                  title="تحديد كل الفصول غير المترجمة"
+                  disabled={!canQueue.length}
+                  checked={canQueue.length > 0 && pickedIds.length === canQueue.length}
+                  onChange={(e) => setPicked(new Set(e.target.checked ? canQueue.map((r) => r.id) : []))}
+                />
+              </th>
               <th style={{ width: 44 }}>#</th>
               <th>الفصل</th>
               <th>المصدر</th>
@@ -167,7 +248,16 @@ export default function ProjectPage() {
             {list.map((r) => {
               const st = status(r);
               return (
-                <tr key={r.id}>
+                <tr key={r.id} className={picked.has(r.id) ? "picked" : undefined}>
+                  <td>
+                    <input
+                      type="checkbox"
+                      aria-label={`تحديد ${r.title}`}
+                      disabled={!untranslated(r) || !!activeJob(r.id)}
+                      checked={picked.has(r.id) && !activeJob(r.id)}
+                      onChange={() => toggle(r.id)}
+                    />
+                  </td>
                   <td className="muted">{r.number}</td>
                   <td>
                     <button className="linklike" onClick={() => openChapter(r.id)}>
@@ -177,7 +267,9 @@ export default function ProjectPage() {
                   <td>{sourceLabel(r.source_type, r.pages)}</td>
                   <td>{r.total}</td>
                   <td>
-                    <span className={`pill ${st.cls}`}>{st.label}</span>
+                    <TranslationPill job={jobs.data?.find((j) => j.chapter_id === r.id && isActive(j))}>
+                      <span className={`pill ${st.cls}`}>{st.label}</span>
+                    </TranslationPill>
                   </td>
                   <td>{dateOf(r.created_at)}</td>
                   <td style={{ textAlign: "left", whiteSpace: "nowrap" }}>
@@ -197,6 +289,22 @@ export default function ProjectPage() {
                       </span>
                     ) : (
                       <span className="toolbar" style={{ justifyContent: "flex-end", gap: 6 }}>
+                        {activeJob(r.id) ? (
+                          <button className="btn small" onClick={() => stop([r.id])}>
+                            إيقاف
+                          </button>
+                        ) : (
+                          untranslated(r) > 0 && (
+                            <button
+                              className="btn small primary"
+                              disabled={queueing}
+                              title={`ترجمة ${untranslated(r)} مقطعاً`}
+                              onClick={() => queue([r.id])}
+                            >
+                              ترجمة
+                            </button>
+                          )
+                        )}
                         <button className="btn small" onClick={() => openChapter(r.id)}>
                           فتح
                         </button>

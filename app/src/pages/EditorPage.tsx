@@ -6,11 +6,9 @@ import {
   displayed,
   get,
   post,
-  streamNdjson,
   type ChapterDetail,
   type CharacterEntry,
   type ContinueInfo,
-  type ProgressEvent,
   type ProjectSummary,
   type Segment,
   type TermEntry,
@@ -20,6 +18,7 @@ import { useHealth } from "../components/Layout";
 import { useToast } from "../components/Toast";
 import { chapters as chaptersLabel } from "../lib/arabic";
 import { useSaveQueue } from "../lib/saveQueue";
+import { isActive, useChapterTranslation, useTranslations } from "../lib/translations";
 import NewSegmentCard from "./editor/NewSegmentCard";
 import SourcesModal, { useSources } from "./editor/SourcesModal";
 import HistoryModal, { useRevisions } from "./editor/HistoryModal";
@@ -68,6 +67,7 @@ function ChapterColumn({ project, chapterId }: { project?: ProjectSummary; chapt
   const [search] = useSearchParams();
   const [q, setQ] = useState(search.get("q") ?? ""); // ?q= keeps a search open across results
   const list = (project?.chapters ?? []).filter((c) => !q || c.title.toLowerCase().includes(q.toLowerCase()));
+  const jobs = useTranslations();
   return (
     <aside className="chapters">
       <Link to={project ? `/projects/${project.id}` : "/"} className="ptitle" style={{ color: "inherit", textDecoration: "none" }} title="جدول الفصول">
@@ -90,6 +90,7 @@ function ChapterColumn({ project, chapterId }: { project?: ProjectSummary; chapt
       <div className="chapter-list">
         {list.map((c) => {
           const translated = c.total - (c.counts.pending ?? 0) - (c.counts.failed ?? 0);
+          const job = jobs.data?.find((j) => j.chapter_id === c.id && isActive(j));
           return (
             <button
               key={c.id}
@@ -97,9 +98,14 @@ function ChapterColumn({ project, chapterId }: { project?: ProjectSummary; chapt
               onClick={() => navigate(`/editor/${project!.id}/${c.id}`)}
             >
               <span dir="auto">{c.title}</span>
-              <span className="count">
-                {translated ? `${c.counts.approved ?? 0}/${c.total}` : "لم يُترجم"}
-              </span>
+              {job ? (
+                <span className="count translating-count" title="يُترجم الآن">
+                  <span className="spinner" aria-hidden />
+                  {job.state === "queued" ? "ينتظر" : `${job.done + job.failed}/${job.total}`}
+                </span>
+              ) : (
+                <span className="count">{translated ? `${c.counts.approved ?? 0}/${c.total}` : "لم يُترجم"}</span>
+              )}
             </button>
           );
         })}
@@ -128,9 +134,18 @@ export default function EditorPage() {
 
   const [selected, setSelected] = useState<number | undefined>();
   const [editing, setEditing] = useState<number | undefined>();
-  const [translating, setTranslating] = useState<Set<number>>(new Set()); // positions
-  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
+  // the translation runs in the engine: leaving this page doesn't stop it
+  const translation = useChapterTranslation(chapterId);
+  const job = translation.job;
+  const [single, setSingle] = useState<Set<number>>(new Set()); // one-segment re-translations
+  const translating = useMemo(
+    () => new Set([...(translation.active && job ? job.remaining : []), ...single]),
+    [translation.active, job, single],
+  ); // positions being translated
+  const progress = translation.active && job ? { done: job.done + job.failed, total: job.total } : null;
+  const queued = job?.state === "queued";
+  const jobError = job?.state === "failed" ? job.error : null;
   const [modal, setModal] = useState<"history" | "sources" | null>(null);
   // where a new section is being inserted: after a segment id, or null = at the top
   const [adding, setAdding] = useState<{ after: number | null } | null>(null);
@@ -138,7 +153,6 @@ export default function EditorPage() {
   const sources = useSources(chapterId);
   const hasPages = (sources.data ?? []).some((p) => p.has_image);
   const autoTranslate = useRef(search.get("translate") === "1");
-  const abort = useRef<AbortController | null>(null);
 
   const segments: Segment[] = useMemo(
     () => saver.overlay(chapter.data?.segments ?? []),
@@ -149,7 +163,6 @@ export default function EditorPage() {
   useEffect(() => {
     setSelected(undefined);
     setEditing(undefined);
-    return () => abort.current?.abort();
   }, [chapterId]);
   useEffect(() => {
     if (selected === undefined && segments.length)
@@ -202,52 +215,18 @@ export default function EditorPage() {
     qc.invalidateQueries({ queryKey: ["revisions"] });
   };
 
-  const translateRest = async () => {
+  const translateRest = () => {
     setRunError(null);
-    const todo = segments.filter((s) => s.status === "pending" || s.status === "failed");
-    setTranslating(new Set(todo.map((s) => s.position)));
-    setProgress({ done: 0, total: todo.length });
-    abort.current = new AbortController();
-    try {
-      await streamNdjson(
-        `/chapters/${chapterId}/translate`,
-        (ev: ProgressEvent) => {
-          if (ev.event === "segment" && ev.position != null) {
-            updateSegment(ev.position, (s) => ({
-              ...s,
-              machine_text: ev.text ?? s.machine_text,
-              status: s.status === "pending" || s.status === "failed" ? "machine_draft" : s.status,
-              glossary_warning: ev.warnings?.length ? ev.warnings : null,
-              gender_warning: ev.gender?.length ? ev.gender : null,
-            }));
-            setTranslating((t) => new Set([...t].filter((p) => p !== ev.position)));
-          } else if (ev.event === "failed" && ev.position != null) {
-            updateSegment(ev.position, (s) => ({ ...s, status: "failed", error: ev.error ?? null }));
-            setTranslating((t) => new Set([...t].filter((p) => p !== ev.position)));
-          } else if (ev.event === "group" || ev.event === "done") {
-            setProgress({ done: (ev.done ?? 0) + (ev.failed ?? 0), total: ev.total ?? 0 });
-          } else if (ev.event === "error") {
-            setRunError(ev.detail ?? "خطأ في الترجمة");
-          }
-        },
-        abort.current.signal,
-      );
-    } catch (err) {
-      if ((err as Error).name !== "AbortError") setRunError((err as Error).message);
-    } finally {
-      setTranslating(new Set());
-      setProgress(null);
-      refreshAll();
-    }
+    translation.start.mutate(false, { onError: (err) => setRunError((err as Error).message) });
   };
 
   const retranslate = useMutation({
     mutationFn: (seg: Segment) => post<Segment>(`/segments/${seg.id}/translate`),
-    onMutate: (seg) => setTranslating((t) => new Set([...t, seg.position])),
+    onMutate: (seg) => setSingle((t) => new Set([...t, seg.position])),
     onSuccess: (saved) => updateSegment(saved.position, () => saved),
     onError: (err) => setRunError((err as Error).message),
     onSettled: (_d, _e, seg) => {
-      setTranslating((t) => new Set([...t].filter((p) => p !== seg.position)));
+      setSingle((t) => new Set([...t].filter((p) => p !== seg.position)));
       refreshAll();
     },
   });
@@ -365,6 +344,12 @@ export default function EditorPage() {
             المحرّك غير متاح. تعديلاتك محفوظة على هذا الجهاز وستُرسل تلقائياً عند عودته.
           </div>
         )}
+        {chapter.data?.reference === "pending" && (
+          <div className="info-banner">
+            أضفتَ ترجمتك لهذا الفصل ولم تعتمدها بعد.{" "}
+            <Link to={`/align/${projectId}/${chapterId}`}>راجع مطابقة الفقرات واعتمدها</Link>
+          </div>
+        )}
         <nav className="crumbs editor-crumbs">
           <Link to="/">المشاريع</Link> › <Link to={`/projects/${projectId}`}>{project?.title ?? "…"}</Link> ›{" "}
           <bdi>{chapter.data?.title ?? "…"}</bdi>
@@ -374,8 +359,9 @@ export default function EditorPage() {
           {saveChip}
           <span className="chip ltr">{health.data?.model || "—"} · local</span>
           {progress && (
-            <span className="chip ok">
-              يُترجم {progress.done}/{progress.total}
+            <span className="chip ok translating-chip">
+              <span className="spinner" aria-hidden />
+              {queued ? "في انتظار دوره للترجمة" : `يُترجم ${progress.done}/${progress.total}`}
             </span>
           )}
           <span className="spacer" />
@@ -383,7 +369,7 @@ export default function EditorPage() {
             سجل التعديلات
           </button>
           {progress ? (
-            <button className="btn" onClick={() => abort.current?.abort()}>
+            <button className="btn" disabled={translation.stop.isPending} onClick={() => translation.stop.mutate()}>
               إيقاف
             </button>
           ) : (
@@ -392,10 +378,14 @@ export default function EditorPage() {
             </button>
           )}
         </div>
-        {(runError || saver.error) && (
+        {(runError || jobError || saver.error) && (
           <div className="error-box" style={{ margin: "12px 22px 0" }}>
-            {runError ?? saver.error}{" "}
-            <button className="btn small ghost" onClick={() => (setRunError(null), saver.clearError())}>
+            {runError ?? jobError ?? saver.error}{" "}
+            <button className="btn small ghost" onClick={() => {
+                setRunError(null);
+                saver.clearError();
+                if (jobError) translation.stop.mutate(); // clears the finished job
+              }}>
               ×
             </button>
           </div>

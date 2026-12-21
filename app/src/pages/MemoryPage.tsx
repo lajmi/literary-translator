@@ -1,5 +1,5 @@
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Navigate, useNavigate, useParams, useSearchParams } from "react-router";
 import {
   del,
@@ -16,6 +16,8 @@ import {
   type TermEntry,
 } from "../api";
 import { EditIcon, PlusIcon, TrashIcon, UploadIcon } from "../components/Icons";
+import Modal from "../components/Modal";
+import { useToast } from "../components/Toast";
 import { inTauri, pickFile, pickSavePath } from "../lib/files";
 import LearnedCard, { useLearnedRefresh } from "./learning/LearnedCard";
 import EntryForm from "./memory/EntryForm";
@@ -32,6 +34,129 @@ const ADD_LABEL: Record<MemoryKind, string> = {
 };
 const CATEGORY: Record<string, string> = { place: "مكان", term: "مصطلح", title: "لقب", item: "غرض", other: "أخرى" };
 const GENDER: Record<string, string> = { male: "ذكر", female: "أنثى", unknown: "—" };
+
+/** One changed Arabic form of an approved name or term. */
+interface Rename {
+  label: string; // the English name/term, for the dialog
+  old: string;
+  new: string;
+}
+
+interface RenamePreview {
+  segments: number;
+  chapters: number;
+  occurrences: number;
+  human: number;
+  examples: { segment_id: number; chapter_title: string; position: number; before: string; after: string; old: string; new: string }[];
+}
+
+/** The approved Arabic forms that an edit changed: a character's name and aliases
+ * (matched by their English), or a term. Suggested/rejected entries never reached
+ * the translations as approved forms, so they are left out. */
+function changedForms(before: Record<string, unknown> | null, after: unknown): Rename[] {
+  if (!before || !after) return [];
+  const a = after as Record<string, unknown>;
+  if (a.status !== "approved") return [];
+  const out: Rename[] = [];
+  const add = (label: string, old: unknown, now: unknown) => {
+    const o = String(old ?? "").trim();
+    const n = String(now ?? "").trim();
+    if (o && n && o !== n) out.push({ label, old: o, new: n });
+  };
+  if (a.kind === "characters") {
+    add(String(a.name_en), before.name_ar, a.name_ar);
+    const now = new Map((a.aliases as CharacterEntry["aliases"]).map((x) => [x.en, x.ar]));
+    for (const al of (before.aliases as CharacterEntry["aliases"]) ?? []) {
+      if (now.has(al.en)) add(al.en, al.ar, now.get(al.en));
+    }
+  } else if (a.kind === "glossary") {
+    add(String(a.term_en), before.term_ar, a.term_ar);
+  }
+  return out;
+}
+
+/** After a name/term form changed: how many translated paragraphs contain the old
+ * form, with examples, and the choice to rewrite them in every chapter. */
+function RenameDialog({ projectId, renames, onClose }: { projectId: number; renames: Rename[]; onClose: () => void }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const previews = useQueries({
+    queries: renames.map((r) => ({
+      queryKey: ["rename-preview", projectId, r.old, r.new],
+      queryFn: () => post<RenamePreview>(`/projects/${projectId}/memory/rename/preview`, { old: r.old, new: r.new }),
+      staleTime: 0,
+      gcTime: 0,
+    })),
+  });
+  const loading = previews.some((q) => q.isPending);
+  const found = renames
+    .map((r, i) => ({ r, p: previews[i].data }))
+    .filter((x): x is { r: Rename; p: RenamePreview } => !!x.p && x.p.segments > 0);
+  const failed = previews.find((q) => q.error)?.error;
+  const apply = useMutation({
+    mutationFn: async () => {
+      const segments = new Set<number>(); // a paragraph with two changed forms counts once
+      for (const { r } of found) {
+        const res = await post<{ segment_ids: number[] }>(`/projects/${projectId}/memory/rename`, {
+          old: r.old,
+          new: r.new,
+        });
+        res.segment_ids.forEach((id) => segments.add(id));
+      }
+      return segments.size;
+    },
+    onSuccess: (segments) => {
+      for (const key of ["chapter", "chapters", "projects", "progress", "continue", "search", "revisions"]) {
+        qc.invalidateQueries({ queryKey: [key] });
+      }
+      toast({ message: `عُدِّل ${segments} مقطعاً في الترجمات السابقة.` });
+      onClose();
+    },
+  });
+
+  const nothing = !loading && !failed && found.length === 0;
+  useEffect(() => {
+    if (nothing) onClose(); // the old form is in no translation: nothing to ask
+  }, [nothing, onClose]);
+  if (nothing) return null;
+  return (
+    <Modal title="تطبيق التغيير على الفصول المترجمة" onClose={onClose} wide>
+      {loading && <p className="muted">أبحث في الفصول المترجمة…</p>}
+      {failed && <div className="error-box">{failed.message}</div>}
+      {found.map(({ r, p }) => (
+        <div key={r.old + r.new} className="rename-block">
+          <p>
+            <bdi className="en">{r.label}</bdi>: وُجد «<bdi>{r.old}</bdi>» في {p.segments} مقطعاً من {p.chapters}{" "}
+            {p.chapters === 1 ? "فصل" : "فصول"}
+            {p.human > 0 && <span className="muted"> (منها {p.human} نصّ عدّلتَه أو اعتمدتَه)</span>}. هل تستبدل به «
+            <bdi>{r.new}</bdi>»؟
+          </p>
+          {p.examples.map((e) => (
+            <div key={e.segment_id} className="rename-example">
+              <div className="muted">
+                <bdi>{e.chapter_title}</bdi> · المقطع {e.position + 1}
+              </div>
+              <div className="rename-before">{e.before}</div>
+              <div className="rename-after">{e.after}</div>
+            </div>
+          ))}
+        </div>
+      ))}
+      {apply.error && <div className="error-box">{apply.error.message}</div>}
+      <p className="muted" style={{ fontSize: 12 }}>
+        تبقى حالة كل مقطع كما هي، ويُحفظ النصّ السابق في سجلّ التعديلات. الترجمات القادمة تستعمل الصيغة الجديدة في الحالتين.
+      </p>
+      <div className="buttons">
+        <button className="btn primary" disabled={loading || !found.length || apply.isPending} onClick={() => apply.mutate()}>
+          {apply.isPending ? "جارٍ التطبيق…" : "تطبيق على كل الفصول"}
+        </button>
+        <button className="btn" onClick={onClose} disabled={apply.isPending}>
+          الترجمات القادمة فقط
+        </button>
+      </div>
+    </Modal>
+  );
+}
 
 /** Memory list of one kind in one scope ("project" or "global"). */
 function useEntries<T>(projectId: number, kind: MemoryKind, scope: Scope = "project") {
@@ -185,6 +310,8 @@ export default function MemoryPage() {
   const [scope, setScope] = useState<Scope>("project");
   const [form, setForm] = useState<{ kind: MemoryKind; entry: Record<string, unknown> | null } | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [renames, setRenames] = useState<Rename[] | null>(null);
+  const closeRenames = useCallback(() => setRenames(null), []);
 
   const chars = useEntries<CharacterEntry>(projectId, "characters");
   const terms = useEntries<TermEntry>(projectId, "glossary");
@@ -211,9 +338,11 @@ export default function MemoryPage() {
   const saveEntry = useMutation({
     mutationFn: ({ kind, id, body }: { kind: MemoryKind; id?: number; body: Record<string, unknown> }) =>
       id ? patch(`${base(kind, scopeOf(kind))}/${id}`, body) : post(base(kind, scopeOf(kind)), body),
-    onSuccess: () => {
+    onSuccess: (saved, { id }) => {
+      const changed = id ? changedForms(form?.entry ?? null, saved) : [];
       setForm(null);
       refresh();
+      if (changed.length) setRenames(changed);
     },
   });
   const remove = useMutation({
@@ -485,6 +614,7 @@ export default function MemoryPage() {
           }
         />
       )}
+      {renames && <RenameDialog projectId={projectId} renames={renames} onClose={closeRenames} />}
     </div>
   );
 }

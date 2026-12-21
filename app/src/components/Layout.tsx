@@ -4,6 +4,7 @@ import { Navigate, NavLink, Outlet, useLocation } from "react-router";
 import { get, type Health, type SetupInfo } from "../api";
 import { apiBase } from "../config";
 import { BookIcon, ColumnsIcon, GearIcon, UsersIcon } from "./Icons";
+import { useTranslationWatcher } from "../lib/translations";
 import { OllamaMissing, useOllama } from "./Ollama";
 
 const NAV = [
@@ -77,6 +78,7 @@ export default function Layout() {
   const { pathname } = useLocation();
   const rail = pathname.startsWith("/editor"); // the editor needs the width
   const { data } = useHealth();
+  useTranslationWatcher();
   const setup = useQuery({ queryKey: ["setup"], queryFn: () => get<SetupInfo>("/setup"), staleTime: Infinity });
   if (setup.data?.needed) return <Navigate to="/setup" replace />;
   if (setup.isLoading) return null;

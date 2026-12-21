@@ -94,6 +94,12 @@ def project_status(progress: list[db.ChapterProgress], last_edit: db.LastEdit | 
     return "paused" if last_edit is not None else "active"
 
 
+class ProjectPatch(BaseModel):
+    title: str | None = Field(None, min_length=1)
+    original_title: str | None = None
+    author: str | None = None
+
+
 def register_segment_routes(
     app: FastAPI,
     open_db: Callable[[], AbstractContextManager],
@@ -284,6 +290,41 @@ def register_segment_routes(
             if db.get_project(conn, project_id) is None:
                 raise HTTPException(404, f"project {project_id} not found")
             return [vars(r) for r in db.list_chapter_rows(conn, project_id)]
+
+    @app.get("/projects/trash")
+    def deleted_projects() -> list[dict]:
+        """Projects in the trash (restorable for 30 days), most recent first."""
+        with open_db() as conn:
+            return [vars(t) for t in db.list_deleted_projects(conn)]
+
+    @app.patch("/projects/{project_id}")
+    def edit_project(project_id: int, data: ProjectPatch) -> dict:
+        with open_db() as conn:
+            try:
+                db.update_project(conn, project_id, **data.model_dump())
+            except KeyError as exc:
+                raise HTTPException(404, str(exc.args[0])) from exc
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            return progress_json(conn, db.get_project(conn, project_id))
+
+    @app.delete("/projects/{project_id}", status_code=204)
+    def delete_project(project_id: int) -> None:
+        """Move the project and its chapters to the trash (undo: restore)."""
+        with open_db() as conn:
+            try:
+                db.delete_project(conn, project_id)
+            except KeyError as exc:
+                raise HTTPException(404, str(exc.args[0])) from exc
+
+    @app.post("/projects/{project_id}/restore")
+    def restore_project(project_id: int) -> dict:
+        with open_db() as conn:
+            try:
+                project = db.restore_project(conn, project_id)
+            except KeyError as exc:
+                raise HTTPException(404, str(exc.args[0])) from exc
+            return progress_json(conn, project)
 
     @app.get("/projects/{project_id}/trash")
     def trash(project_id: int) -> list[dict]:

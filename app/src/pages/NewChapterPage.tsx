@@ -3,10 +3,10 @@ import { useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { post, postNdjson, type ImportEvent } from "../api";
 import { PlusIcon, TrashIcon, UploadIcon } from "../components/Icons";
-import { CHAPTER_EXTENSIONS, inTauri, pickFiles, toImportBody } from "../lib/files";
+import { CHAPTER_EXTENSIONS, inTauri, pickFile, pickFiles, toImportBody } from "../lib/files";
 import { useProjects } from "./ProjectsPage";
 
-type Tab = "text" | "files";
+type Tab = "text" | "files" | "mine";
 type Mode = "one_chapter" | "chapter_per_file";
 
 const natural = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
@@ -19,7 +19,7 @@ export default function NewChapterPage() {
   const qc = useQueryClient();
   const project = useProjects().data?.find((p) => p.id === projectId);
   const [search] = useSearchParams();
-  const [tab, setTab] = useState<Tab>(search.get("tab") === "files" ? "files" : "text");
+  const [tab, setTab] = useState<Tab>((["files", "mine"].includes(search.get("tab") ?? "") ? search.get("tab") : "text") as Tab);
   const [title, setTitle] = useState("");
   const [sections, setSections] = useState<string[]>(["", ""]);
   const [paths, setPaths] = useState<string[]>([]);
@@ -28,17 +28,46 @@ export default function NewChapterPage() {
   const [busy, setBusy] = useState(false);
   const [log, setLog] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [english, setEnglish] = useState("");
+  const [arabic, setArabic] = useState("");
 
   const filled = sections.filter((s) => s.trim()).length;
   const sortedPaths = [...paths].sort((a, b) => natural.compare(baseName(a), baseName(b)));
   const canSubmit =
-    !busy && (tab === "text" ? title.trim() !== "" && filled > 0 : sortedPaths.length > 0);
+    !busy &&
+    (tab === "text"
+      ? title.trim() !== "" && filled > 0
+      : tab === "mine"
+        ? english.trim() !== "" && arabic.trim() !== ""
+        : sortedPaths.length > 0);
 
-  const finish = (chapterId: number | undefined, translate: boolean) => {
+  /** Fill one of the two texts of the "with my translation" tab from a TXT/DOCX file. */
+  const fromFile = async (set: (text: string) => void) => {
+    const path = await pickFile(["txt", "docx"], "TXT / DOCX");
+    if (!path) return;
+    try {
+      set((await post<{ text: string }>("/files/text", { path })).text);
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  /** Open the first new chapter; with ``translate``, queue every new chapter's
+   * translation in the engine first (they are translated one after another, and go on
+   * whatever page is open). */
+  const finish = async (chapterIds: number[], translate: boolean) => {
     qc.invalidateQueries({ queryKey: ["chapters", projectId] });
     qc.invalidateQueries({ queryKey: ["projects"] });
-    if (chapterId && translate) navigate(`/editor/${projectId}/${chapterId}?translate=1`);
-    else navigate(`/projects/${projectId}`);
+    if (!chapterIds.length || !translate) return navigate(`/projects/${projectId}`);
+    try {
+      for (const id of chapterIds) await post(`/chapters/${id}/translation`);
+    } catch (err) {
+      setError(`أُضيفت الفصول، لكن تعذّر بدء الترجمة: ${(err as Error).message}`);
+      setBusy(false);
+      return;
+    }
+    qc.invalidateQueries({ queryKey: ["translations"] });
+    navigate(`/editor/${projectId}/${chapterIds[0]}`);
   };
 
   const submit = async (translate: boolean) => {
@@ -46,16 +75,34 @@ export default function NewChapterPage() {
     setError(null);
     setLog([]);
     try {
+      if (tab === "mine") {
+        // the English is machine-translated as usual; the drafts guide the alignment
+        const ch = await post<{ id: number }>(`/projects/${projectId}/chapters/parallel`, {
+          title: title.trim() || null,
+          english,
+          arabic,
+        });
+        qc.invalidateQueries({ queryKey: ["chapters", projectId] });
+        qc.invalidateQueries({ queryKey: ["projects"] });
+        try {
+          await post(`/chapters/${ch.id}/translation`);
+          await qc.invalidateQueries({ queryKey: ["translations"] }); // the next page reads it
+        } catch {
+          // without Ollama the alignment still works, by lengths only
+        }
+        navigate(`/align/${projectId}/${ch.id}`);
+        return;
+      }
       if (tab === "text") {
         const ch = await post<{ id: number }>(`/projects/${projectId}/chapters`, {
           title: title.trim(),
           sections,
         });
-        finish(ch.id, translate);
+        await finish([ch.id], translate);
         return;
       }
       const body = { ...(await toImportBody(sortedPaths)), mode, title: title.trim() || null };
-      let first: number | undefined;
+      const added: number[] = [];
       let failures = 0;
       await postNdjson<ImportEvent>(`/projects/${projectId}/chapters/import`, body, (ev) => {
         if (ev.event === "file") setLog((l) => [...l, `(${ev.index}/${ev.total}) ${ev.name}`]);
@@ -66,7 +113,7 @@ export default function NewChapterPage() {
           setLog((l) => [...l, `✗ ${ev.name}: ${ev.detail}`]);
         }
         if (ev.event === "chapter") {
-          first ??= ev.id;
+          if (ev.id != null) added.push(ev.id);
           setLog((l) => [...l, `✓ ${ev.title} (${ev.segment_count} مقطعاً)`]);
         }
       });
@@ -76,7 +123,7 @@ export default function NewChapterPage() {
         qc.invalidateQueries({ queryKey: ["chapters", projectId] });
         return;
       }
-      finish(first, translate);
+      await finish(added, translate);
     } catch (err) {
       setError((err as Error).message);
       setBusy(false);
@@ -97,21 +144,67 @@ export default function NewChapterPage() {
         <button className={tab === "files" ? "on" : ""} onClick={() => setTab("files")}>
           رفع ملفات
         </button>
+        <button className={tab === "mine" ? "on" : ""} onClick={() => setTab("mine")}>
+          فصل مع ترجمتي (للتعلّم)
+        </button>
       </div>
 
       <div className="newchapter">
         <div className="card form-card">
           <div className="field">
-            <label>عنوان الفصل{tab === "files" && " (اختياري)"}</label>
+            <label>عنوان الفصل{tab !== "text" && " (اختياري)"}</label>
             <input
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder={tab === "files" ? "يُؤخذ من الملف إن تُرك فارغاً" : "الفصل 5"}
+              placeholder={tab === "text" ? "الفصل 5" : "يُؤخذ من النص إن تُرك فارغاً"}
               style={{ fontWeight: 600 }}
             />
           </div>
 
-          {tab === "text" ? (
+          {tab === "mine" ? (
+            <>
+              <p className="muted" style={{ marginTop: 0 }}>
+                الصق الفصل الإنجليزي وترجمتك له. يترجم النموذج الفصل كالمعتاد، ثم نطابق فقرات ترجمتك مع
+                الفقرات الإنجليزية لتراجعها وتعتمدها؛ فيتعلّم البرنامج من الفرق بين مسودته وترجمتك.
+              </p>
+              <div className="parallel-inputs">
+                <div className="field">
+                  <label>
+                    النص الإنجليزي
+                    {inTauri() && (
+                      <button className="btn small ghost" onClick={() => fromFile(setEnglish)}>
+                        <UploadIcon /> من ملف…
+                      </button>
+                    )}
+                  </label>
+                  <textarea
+                    className="ltr en"
+                    rows={16}
+                    value={english}
+                    placeholder="Chapter 1&#10;&#10;First paragraph…&#10;&#10;Second paragraph…"
+                    onChange={(e) => setEnglish(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label>
+                    ترجمتك العربية
+                    {inTauri() && (
+                      <button className="btn small ghost" onClick={() => fromFile(setArabic)}>
+                        <UploadIcon /> من ملف…
+                      </button>
+                    )}
+                  </label>
+                  <textarea
+                    className="ar"
+                    rows={16}
+                    value={arabic}
+                    placeholder="فقرة في كل سطر، أو فقرات يفصل بينها سطر فارغ"
+                    onChange={(e) => setArabic(e.target.value)}
+                  />
+                </div>
+              </div>
+            </>
+          ) : tab === "text" ? (
             <>
               <p className="muted" style={{ marginTop: 0 }}>
                 أضف الفصل مقطعاً مقطعاً، أو الصق الفصل كاملاً في المقطع الأول وسنقسّمه إلى فقرات تلقائياً.
@@ -202,11 +295,13 @@ export default function NewChapterPage() {
           {error && <div className="error-box">{error}</div>}
           <div className="form-actions">
             <button className="btn primary" disabled={!canSubmit} onClick={() => submit(true)}>
-              {busy ? "جارٍ الإضافة…" : "إضافة وبدء الترجمة"}
+              {busy ? "جارٍ الإضافة…" : tab === "mine" ? "إضافة ومطابقة الفقرات" : "إضافة وبدء الترجمة"}
             </button>
-            <button className="btn" disabled={!canSubmit} onClick={() => submit(false)}>
-              إضافة فقط
-            </button>
+            {tab !== "mine" && (
+              <button className="btn" disabled={!canSubmit} onClick={() => submit(false)}>
+                إضافة فقط
+              </button>
+            )}
             <Link to={`/projects/${projectId}`} className="muted" style={{ textDecoration: "none" }}>
               إلغاء
             </Link>

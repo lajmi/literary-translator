@@ -316,3 +316,61 @@ def test_save_settings_merges_validates_and_removes():
 def test_requests_from_other_sites_are_refused(tmp_path, headers, status):
     with client(tmp_path, Ollama()) as c:
         assert c.get("/projects", headers=headers).status_code == status
+
+
+# --- freeing memory when the app closes ----------------------------------------------------
+
+
+class Loaded:
+    """Ollama with some models in memory; records unload requests."""
+
+    def __init__(self, loaded=("gemma3:12b", "llama3:8b", "bge-m3:latest"), delay=0.0):
+        self.loaded = list(loaded)
+        self.delay = delay
+        self.calls = []
+
+    async def __call__(self, request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(self.delay)
+        self.calls.append(request.url.path)
+        if request.url.path == "/api/ps":
+            return httpx.Response(200, json={"models": [{"name": m} for m in self.loaded]})
+        if request.url.path == "/api/generate":
+            body = json.loads(request.content)
+            assert body == {"model": body["model"], "keep_alive": 0}  # no prompt, no text
+            self.loaded.remove(body["model"])
+            return httpx.Response(200, json={"done": True, "done_reason": "unload"})
+        return httpx.Response(200, json={"models": []})
+
+
+def unload(ollama, models):
+    client = OllamaClient(transport=httpx.MockTransport(ollama))
+    return asyncio.run(ollama_admin.unload_models(client, models))
+
+
+def test_unload_frees_only_this_apps_models():
+    ollama = Loaded()
+    assert unload(ollama, ["gemma3:12b", "bge-m3"]) == ["gemma3:12b", "bge-m3:latest"]
+    assert ollama.loaded == ["llama3:8b"]  # another program's model stays
+
+
+def test_unload_never_fails_or_hangs(monkeypatch):
+    assert unload(Ollama(down=True), ["gemma3:12b"]) == []
+    monkeypatch.setattr(ollama_admin, "UNLOAD_TIMEOUT", 0.05)
+    started = time.monotonic()
+    assert unload(Loaded(delay=5), ["gemma3:12b"]) == []
+    assert time.monotonic() - started < 1
+
+
+@pytest.mark.parametrize("on_exit", [True, False])
+def test_the_app_frees_its_models_when_it_stops(tmp_path, on_exit):
+    ollama = Loaded()
+    app = create_app(
+        Settings(db_path=tmp_path / "lib.db", embed_model="bge-m3"),
+        transport=httpx.MockTransport(ollama),
+        unload_on_exit=on_exit,
+    )
+    with TestClient(app):
+        pass
+    assert ollama.loaded == (
+        ["llama3:8b"] if on_exit else ["gemma3:12b", "llama3:8b", "bge-m3:latest"]
+    )

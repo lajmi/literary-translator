@@ -38,6 +38,7 @@ app/  (Tauri 2 + React + TS)  ──HTTP 127.0.0.1:<port>─▶  engine/ (Python
 | `memory/consistency.py` | check approved Arabic forms in the output (Arabic prefixes/suffixes tolerated) |
 | `memory/gender.py` | heuristic gender-agreement check in narration (word before a character's name) |
 | `memory/extract.py`, `memory/summary.py`, `memory/postchapter.py` | suggestions of new names/terms, chapter summaries, run after a chapter completes |
+| `memory/rename.py` | a changed name/term form applied to existing translations (preview, then rewrite with revisions) |
 | `memory/csvio.py`, `api_memory.py` | CSV import/export; REST endpoints for the memory |
 | `memory/learning.py` | Phase 5: edit pairs from the revisions, edit rate per chapter, Arabic word diff, learned suggestions |
 | `memory/examples.py` | Phase 5: bge-m3 embeddings of approved sources (CPU), example search |
@@ -47,6 +48,8 @@ app/  (Tauri 2 + React + TS)  ──HTTP 127.0.0.1:<port>─▶  engine/ (Python
 | `serve.py`, `logs.py`, `local_only.py`, `version.py`, `jobs.py` | Phase 7: sidecar mode, log files, refusing other sites, the version, busy state |
 | `ollama_admin.py`, `backup.py`, `api_system.py`, `memory/seeds.py` | Phase 7: model manager, backups/restore/export, their endpoints, seeds |
 | `ollama_install.py` | Windows: download, verify and run Ollama's official installer from the wizard (the only non-local request; see Rules) |
+| `align.py`, `api_align.py` | a chapter added with the user's own translation: their paragraphs aligned with the English (using the machine drafts) and approved, for learning |
+| `translation_jobs.py` | chapter translations queued and run in the engine (one at a time), so they go on whatever screen is open |
 | `api_export.py`, `cli_export.py` | Phase 6: export / export preview / search endpoints; `export`, `search` commands |
 
 Segment kinds: `heading`, `dialogue`, `narration`.
@@ -132,6 +135,14 @@ with strict isolation between novels and a small context (8B–12B models, 4–8
 - **After a chapter completes**, `translate` asks the model once (JSON mode) to type
   and render new capitalised names/terms as suggestions, and writes a ≤120-word Arabic
   summary used as context for the next chapter (`--no-extract`, `--no-summary`).
+- **Changing an approved form** (`memory/rename.py`): after editing a character's name/alias
+  or a term's Arabic in the Novel memory page, the app asks whether to rewrite the novel's
+  existing translations (`POST /projects/{id}/memory/rename/preview` → counts + 3 examples,
+  then `POST …/memory/rename` with `{"old", "new"}`). Matching is on folded text (diacritics
+  ignored), whole words, with clitics و ف ب ك ل kept, the article kept and لل handled. The
+  displayed text is rewritten (final text if any, else the machine draft); statuses don't
+  change; each paragraph gets a revision ("user", or "model" with model `memory-rename` for
+  drafts). A paragraph edited between preview and apply is skipped. Visible chapters only.
 - **Seeds.** `engine/seeds/style_rules.csv` (global style rules) and
   `engine/seeds/phrasebook.csv` are loaded with `engine seed`, which never overwrites
   an existing global scope without `--force`.
@@ -180,6 +191,19 @@ The revisions table is the source of truth; migration 8 adds `segment_embeddings
   same English. Character forms sharing an English name/alias are alternatives in the
   consistency check (the first is approved and the only one shown to the model). Choosing
   another kind creates a new entry instead. CLI: `engine approve l<id> [--keep-old]`.
+- **Chapters with the user's own translation** (migration 12, `chapter_references`): the
+  user gives the English and their Arabic (`POST /projects/{id}/chapters/parallel`, source
+  type `parallel`). The English is segmented and machine-translated as usual; the Arabic is
+  split into paragraphs (blank lines, else one per line) and aligned by dynamic programming
+  (`align.align`): steps 1→1, 1→2, 1→3, 2→1 (the closer segment gets it) and 1→0; cost =
+  length ratio against the chapter's ratio + character-trigram Dice of draft vs. their text
+  on folded Arabic, × the paragraphs taken, + a penalty for uneven steps; scene breaks match
+  only scene breaks. Measured on a 20-paragraph chapter (gemma3:4b drafts vs. another model's
+  translation, paragraphs merged, split and dropped): 20/20 with drafts, 13/20 without; all
+  errors are in rows flagged `doubt`. `GET /chapters/{id}/alignment` recomputes from the
+  current drafts; `POST` approves each row's text (a "user" revision, so draft → their text
+  is an edit pair) and starts the `Learner`. Rows without a draft are approved too (examples
+  only).
 - **Experiment**: `engine compare <chapter> --with-examples --without-examples` on an
   approved chapter hides that chapter from retrieval and reports each run's edit rate
   against the approved text (per segment too). Without either flag, compare runs as
@@ -223,11 +247,16 @@ The revisions table is the source of truth; migration 8 adds `segment_embeddings
   binds a free port itself; JSON lines on stdout (`starting` with `log_dir`, `listening`
   with `port`); ready when `GET /health?engine_only=true` is 200 (plain `/health` is 503
   without Ollama); the engine exits when its stdin closes, so neither closing, crashing
-  nor killing the app leaves it behind. `lt-sidecar` is a Tauri-free crate so its tests
+  nor killing the app leaves it behind. On the way out, the sidecar engine unloads the
+  models it uses from Ollama (`keep_alive: 0`, ≤1.5 s; other programs' models stay), so the
+  graphics memory is freed at once. Ollama itself keeps running: on Linux it is a system
+  service, and other programs may use it. `lt-sidecar` is a Tauri-free crate so its tests
   run on Windows too; `src/engine.rs` connects it to Tauri (`engine_status`,
   `restart_engine`, `open_logs_folder`).
 - **UI start:** `config.ts` (`apiBase()`, the port can change) and `components/Boot`
-  (splash, failure screen over the app). `tauri dev` uses port 8765, or `LT_ENGINE_BIN`.
+  (splash, failure screen over the app). `tauri dev` starts `engine/.venv`'s engine itself
+  (after `uv sync`) and stops it on close; `LT_ENGINE_BIN=<program>` picks another one, and
+  `LT_ENGINE_BIN=external` (or no `.venv`) uses one you run yourself on port 8765.
 - **Names:** productName is "Literary Translator" so the Windows install folder
   (`%LOCALAPPDATA%\Literary Translator`) isn't the data folder
   (`%LOCALAPPDATA%\literary-translator`). Never make them equal.
@@ -257,6 +286,18 @@ The revisions table is the source of truth; migration 8 adds `segment_embeddings
   `APPIMAGE_EXTRACT_AND_RUN=1` without FUSE). `engine/packaging/smoke.py` tests a frozen
   engine. `.github/workflows/release.yml` builds NSIS, deb and AppImage on tags `v*` into
   a draft release after a Windows install test; then follow `docs/windows-test.md`.
+- **Updates** (`tauri-plugin-updater`, `components/AppUpdate.tsx`, `src-tauri/src/update.rs`):
+  Settings → About → "التحقق من وجود تحديث", **only on click** (never automatic). It reads
+  `releases/latest/download/latest.json` of this (public) repo. Updates are signed: the public
+  key is in `tauri.conf.json`, the private key is the secret `TAURI_SIGNING_PRIVATE_KEY`
+  (kept by the owner, outside the repo; never commit it). `createUpdaterArtifacts` is only in
+  `tauri.package.conf.json`. The release workflow writes `.sig` files and
+  `packaging/latest_json.py` → `latest.json` into the draft release; users get the update
+  when that draft is published. Before
+  installing: refused while a translation runs or edits are unsaved; the sidecar engine is
+  stopped (`stop_engine_for_update`) so Windows can replace `lt-engine.exe`; then relaunch.
+  Self-update works for the NSIS install and the AppImage; a `.deb` install (no `APPIMAGE`
+  env) or a dev build only gets the download page.
 
 ## Running
 
@@ -321,7 +362,10 @@ The CLI forces UTF-8 output itself.
 | … | `/ollama…`, `/backups…`, `/data…`, `/setup…`, `/about`, `PATCH /settings` | packaged app, see `api_system.py` |
 | POST | `/projects` | `{"title": ...}` |
 | POST | `/chapters/import` | `{"project_id", "path", "title"?}`: a local file path (from the Tauri file dialog) |
-| POST | `/chapters/{id}/translate` | `?retranslate=true` optional; streams NDJSON `Progress` events (`start`, `token`, `group`, `done`, or `error`) |
+| POST | `/chapters/{id}/translate` | `?retranslate=true` optional; streams NDJSON `Progress` events (`start`, `token`, `group`, `done`, or `error`). Stops if the client disconnects: the app uses `/translation` |
+| POST | `/chapters/{id}/translation` | `?retranslate=true` optional; 202: queued in the engine (FIFO, one chapter at a time), independent of the client; 503 without Ollama |
+| GET | `/translations` | queued, running and recent jobs: `state` (queued/running/done/failed/cancelled), `done`/`failed`/`total`, `remaining` positions, `error`, `memory` |
+| DELETE | `/chapters/{id}/translation` | stop (saved segments stay) or unqueue; a finished job is cleared |
 | GET | `/chapters/{id}` | chapter + segments (`has_image`) |
 | POST | `/chapters/import-image` | `{"project_id", "file_name", "png_base64"}`: image converted to PNG by the app (JPG/WebP) |
 | GET | `/chapters/{id}/image` | original image of a screenshot chapter (stored in `<data dir>/images`) |
@@ -335,9 +379,14 @@ The CLI forces UTF-8 output itself.
 | POST | `/projects/{id}/chapters/import` | `{"paths": [...], "images"?: [{"name", "png_base64"}], "mode": "one_chapter" \| "chapter_per_file", "title"?}`; streams NDJSON `file`, `page`, `chapter`, `error`, `done`. A failing file is reported and the others continue |
 | GET | `/chapters/{id}/sources`, `/chapters/{id}/sources/{n}/image` | pages a chapter was imported from, and their images |
 | DELETE | `/chapters/{id}` | move to the trash; `GET /projects/{id}/trash`, `POST /chapters/{id}/restore` |
+| PATCH | `/projects/{id}` | `{"title"?, "original_title"?, "author"?}` |
+| DELETE | `/projects/{id}` | move the project and its chapters to the trash; `GET /projects/trash`, `POST /projects/{id}/restore` |
 | POST | `/chapters/{id}/segments` | `{"source_text", "after_segment_id" (null = top), "final_text"?}`: insert and renumber |
 | DELETE | `/segments/{id}` | remove and renumber (revision `deleted`); `POST /segments/{id}/restore` undoes it |
 | … | `/projects/{id}/memory/...`, `/memory/global/...` | novel memory (see `api_memory.py`; CSV `import`/`export` take a path) |
+| POST | `/projects/{id}/chapters/parallel` | `{"english", "arabic", "title"?}`: a chapter with the user's own translation (then queue `/translation`) |
+| GET/POST | `/chapters/{id}/alignment` | their paragraphs aligned with the segments (`parts`, `similarity`, `doubt`); POST `{"rows": [{"segment_id", "text"}]}` approves them |
+| POST | `/files/text` | `{"path"}`: text of a TXT/DOCX file (for the form) |
 | GET | `/projects/{id}/stats` | edit rate and unchanged share per chapter |
 | GET/POST | `/projects/{id}/learned[?status=]`, `/learned/analyse`, `/learned/{lid}/approve` `{"kind"?, "en"?, "ar"?, "rule"?}`, `/learned/{lid}/reject` | learned suggestions with their examples |
 | GET | `/segments/{id}/learned` | pending suggestions learned from this segment's edit |
@@ -355,7 +404,13 @@ text writes a row: `before`, `after`, `source` (`user` | `model`), `model`, `cre
 Human edits are recorded when the text actually changes; machine drafts and one-segment
 re-translations are recorded with the model name.
 
-**Deleting never loses learning data (migrations 6–7).**
+**Deleting never loses learning data (migrations 6–7, 11).**
+- **Projects** (migration 11) go to the trash like chapters: `get_project`/`list_projects`
+  hide them, so every project URL answers 404. Deleting one also trashes its visible
+  chapters with the project's own `deleted_at` (milliseconds, unlike a chapter's whole
+  seconds), so restoring brings back exactly those, and every chapter/segment query
+  already skips them. A chapter can't be restored into a deleted project. Purged with the
+  chapters after 30 days (`purged_at`); memory, segments and revisions stay.
 - **Chapters** go to the trash (`deleted_at`) and disappear from every query: views,
   progress, translation, "continue", previous-chapter summary. After 30 days the trash
   is emptied on engine startup or with `engine trash purge`: `purged_at` is set, the
@@ -390,7 +445,7 @@ Tests never need a GPU or a running Ollama. Ollama is faked with `httpx.MockTran
 
 ```
 npm install
-npm run tauri dev       # dev window with hot reload (start the engine first: uv run engine serve)
+npm run tauri dev       # dev window with hot reload; starts and stops engine/.venv's engine itself
 npm run tauri build     # release bundle
 npm run build           # type-check + build the frontend only (what CI runs)
 ```
@@ -399,16 +454,25 @@ The app is the Arabic RTL UI from the approved design (`مترجم أدبي — 
 - `src/config.ts` is the only place that knows the engine URL (`apiBase()`).
 - `src/api.ts` has typed API calls and the NDJSON stream reader.
 - Pages (design screens 1–6):
-  - `ProjectsPage`: the dashboard; a card opens `ProjectPage`.
+  - `ProjectsPage`: the dashboard; a card opens `ProjectPage`. Each card has "تعديل" (title,
+    original title, author) and "حذف" (inline confirm, undo toast); deleted projects are
+    restored from "سلة المحذوفات" below the grid.
   - `ProjectPage`: chapter table with source, segments, status and date added; delete
-    with inline confirm and an undo toast; trash dialog.
-  - `NewChapterPage`: tabs "type or paste sections" and "upload files" (TXT, DOCX,
-    images; one chapter or one per file; live progress). "Add and start translating"
+    with inline confirm and an undo toast; trash dialog. Translation: a "ترجمة" button per
+    untranslated chapter, checkboxes + "ترجمة الفصول المحددة", "ترجمة كل الفصول غير المترجمة",
+    "إيقاف"; chapters are queued in table order and translated one after another.
+  - `NewChapterPage`: tabs "type or paste sections", "upload files" (TXT, DOCX,
+    images; one chapter or one per file; live progress) and "فصل مع ترجمتي (للتعلّم)"
+    (English + the user's Arabic, pasted or from TXT/DOCX). "Add and start translating"
     opens the editor with `?translate=1`.
+  - `AlignPage` (`/align/{p}/{c}`): waits for the machine drafts (or "align now"), shows
+    English + draft | the user's Arabic per segment, flagged rows, ↑/↓ to move a paragraph
+    to the neighbouring segment, "اعتماد ترجمتي". The editor links to it while pending.
   - `EditorPage`: chapter column + side panel, numbered sections, delete with undo,
     "إدراج مقطع هنا" opening `editor/NewSegmentCard`, original pages
     (`editor/SourcesModal`); also `SegmentRow`, `SidePanel`, `HistoryModal`.
-  - `MemoryPage` (+ `memory/EntryForm`; tab "تعلّمتُ من تعديلاتك", `?tab=learned`), `SettingsPage` (models, data, about) and
+  - `MemoryPage` (+ `memory/EntryForm`; tab "تعلّمتُ من تعديلاتك", `?tab=learned`; after an
+    approved form changes, `RenameDialog` offers "تطبيق على كل الفصول" / "الترجمات القادمة فقط"), `SettingsPage` (models, data, about) and
     `SetupPage` (first-run wizard). `components/ModelManager` is shared by both.
   - `learning/LearnedCard` (memory tab and editor side panel), `learning/EditRateChart`
     (plain SVG on the project page; chapter 1 on the right). An `update` card shows the
@@ -419,6 +483,13 @@ The app is the Arabic RTL UI from the approved design (`مترجم أدبي — 
     column; a hit opens `/editor/{p}/{c}?s=<segment>&q=<query>`. Deep links: project page
     `?q=` and `?export=1`.
   - Toasts: `components/Toast`.
+- **Translation runs in the engine** (`lib/translations.tsx`): the editor starts it with
+  `POST /chapters/{id}/translation` and follows `GET /translations` (polled every second
+  while one runs); leaving the page never stops it. `useTranslationWatcher` (in `Layout`)
+  refreshes the screens as segments arrive and shows a toast when a chapter is done. "Add
+  and start translating" queues every imported chapter. Running chapters are animated:
+  spinner chips, `TranslationPill` in the chapter table and on project cards, a sweeping
+  band on segments waiting (`.seg.translating`); `prefers-reduced-motion` turns it off.
 - **No data loss:** `lib/saveQueue.ts` applies edits optimistically and persists them in
   localStorage until PATCH succeeds. Network errors and 5xx retry every 3 s; the editor
   shows "غير محفوظ (n)" and an offline banner.
@@ -430,7 +501,7 @@ The app is the Arabic RTL UI from the approved design (`مترجم أدبي — 
   only the app, Tauri IPC and the local engine. No CDN, ever.
 - **Keyboard:** Up/Down select, Enter edit, Ctrl+Enter approve, Esc cancel edit.
 - Dependencies allowed: react, react-router, @tanstack/react-query, @fontsource/*, Tauri
-  API and the dialog plugin. Ask before adding others; no UI framework (plain CSS).
+  API and the dialog, opener, updater and process plugins. Ask before adding others; no UI framework (plain CSS).
 
 Linux needs the WebKitGTK dev packages (`libwebkit2gtk-4.1-dev`, `librsvg2-dev`,
 `libayatana-appindicator3-dev`, `build-essential`). Windows needs the MSVC build tools and
@@ -459,8 +530,9 @@ CI (`.github/workflows/ci.yml`) runs engine lint and tests and the sidecar crate
   are LF (`.gitattributes`).
 - **Privacy:** never send manuscript text anywhere except the local Ollama endpoint.
   `OllamaClient` enforces localhost, and the API binds to 127.0.0.1 only. Never add telemetry
-  or remote calls. The one exception is `ollama_install.py`: GET requests to Ollama's GitHub
-  releases, only after the user clicks the install button, sending nothing.
+  or remote calls. Two exceptions, both only after the user clicks, sending no text:
+  `ollama_install.py` (GET requests to Ollama's GitHub releases) and the app updater
+  (GET `latest.json` and the signed installer from this repo's GitHub releases).
 - Keep modules small, typed and documented. Avoid premature abstractions.
 - **Dependencies:** ask before adding any. The current set is fastapi, uvicorn, httpx, pydantic,
   python-docx and platformdirs, plus pytest and ruff for dev and pyinstaller (group `package`).

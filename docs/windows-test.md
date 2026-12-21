@@ -27,4 +27,5 @@ Version: ________  Windows: ________  Date: ________
 | 16 | Export the novel as EPUB and DOCX (native save dialog) | Both open | |
 | 17 | Quit Ollama, reopen the app | The "Ollama isn't running" screen, with "check again" | |
 | 18 | Install the same version over itself | Novels still there | |
-| 19 | Uninstall | App gone; `%LOCALAPPDATA%\literary-translator\library.db` still there | |
+| 19 | Settings → About → "التحقق من وجود تحديث" (with an older version installed, after the new release is published) | Shows the new version; "تنزيل وتثبيت" downloads, installs without questions and reopens the app with the novels intact; About shows the new version | |
+| 20 | Uninstall | App gone; `%LOCALAPPDATA%\literary-translator\library.db` still there | |
